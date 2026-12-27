@@ -90,23 +90,20 @@ Deliver one phase per pull request series. Each needs regression tests and its o
 | 3. Telemetry and benchmark | SHOULD 1 to 4 | no site provides real samples of both sides |
 | 4. Invoices and contracts | MAY 1 and 2 | nobody brings a real invoice or contract |
 
-Status on 27 December 2026: phase 1 is in review in qtop/qtop#665, for qtop 0.9.20261221. It adds
+Status on 27 December 2026: phase 1 is released in qtop 0.9.20261221. It adds
 `qtop_py.audit.report()`, `schema/audit-report.schema.json` and a truthful `collected_at`. It has
-not been tried on a live cluster. Phases 2 to 4 are planned for later.
+not been tried on a live cluster. Phase 2 has begun: `qtop_mcp.py` here has `serve`, `tools`, `call`
+and `config`, and imports the server from qtop. qtop 0.9.20261222 adds the hook for `qtop mcp`.
+Phases 3 and 4 are planned for later.
 
 Until phase 3 works on real data, do not call qtop an assurance layer in its documentation.
 
-### First step of phase 2: the command
+### Next in phase 2
 
-Start with a `qtop-mcp` command that imports the server from qtop, and move code only afterwards.
-Sizes come from a trial on the demo cluster, tests and documentation not included.
-
-| Step | Lines | Gives |
-|---|---|---|
-| `pyproject.toml` whose command points at `qtop_py.mcp:main` | ~16 | `qtop-mcp -- -b slurm` serves MCP |
-| `qtop_mcp.py` with `call TOOL NAME=VALUE` | ~25 | the same tools from a shell: `qtop-mcp call list_nodes tier=free -- -b slurm` |
-
-The command needs a published qtop 0.9.20261221 or newer.
+1. In each result: `schema_version`, `staleness_seconds`, `source` and `complete`.
+2. Tools `capabilities` and `list_anomalies`, and a `doctor` command.
+3. Error kinds, with their own exit statuses.
+4. Move the server here, then add protocol version 2026-07-28, which has no `initialize` handshake.
 
 This repository uses SHA-256 object names and qtop/qtop uses SHA-1, so Git cannot merge or fetch
 between them: copy files, and name the qtop commit they came from in the commit message.

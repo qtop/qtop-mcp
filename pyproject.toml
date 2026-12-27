@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qtop-mcp"
+version = "0.1.0"
+description = "Read-only MCP server and command line over qtop's view of an HPC cluster"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = ["qtop>=0.9.20261221"]
+classifiers = ["Private :: Do Not Upload"]
+
+[project.scripts]
+qtop-mcp = "qtop_mcp:main"
+
+[project.entry-points."qtop.commands"]
+mcp = "qtop_mcp:main"
+
+[tool.setuptools]
+py-modules = ["qtop_mcp"]
