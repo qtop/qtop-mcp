@@ -6,7 +6,7 @@ import logging
 import sys
 from typing import Any, Dict, List, Optional, Sequence
 
-from qtop_py import mcp
+import qtop_mcp_server as mcp
 
 EXIT_USAGE = 2
 

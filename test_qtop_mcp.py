@@ -1,5 +1,7 @@
 """Tests for the qtop-mcp command, on qtop's simulated demo cluster."""
 
+import ast
+import gzip
 import io
 import json
 import sys
@@ -55,3 +57,49 @@ def test_an_argument_outside_the_schema_is_a_tool_error(capsys):
 def test_config_starts_the_server_with_the_given_qtop_arguments(capsys):
     _, output = run(capsys, "config", "--", "-b", "slurm", "-A")
     assert json.loads(output)["mcpServers"]["qtop"] == {"command": "qtop-mcp", "args": ["serve", "--", "-b", "slurm", "-A"]}
+
+
+JOBS = [
+    {"id": "1", "user": "alice", "state": "PD", "queue": "q", "submit_time": 1000, "reason": "Priority"},
+    {"id": "2", "user": "alice", "state": "PD", "queue": "q", "submit_time": 90000},
+    {"id": "3", "user": "alice", "state": "PD", "queue": "q"},
+    {"id": "4", "user": "alice", "state": "R", "queue": "q", "submit_time": 1000},
+]
+NODES = [{"domainname": "n1", "np": "1", "state": "d", "qname": ["q"], "core_job_map": {"0": "4"}, "reason": "bad fan", "reason_time": 1000}]
+
+
+@pytest.fixture
+def recorded(tmp_path):
+    def write(state, **fields):
+        path = tmp_path / "qtop_state_x.json.gz"
+        path.write_bytes(gzip.compress(json.dumps(dict(state=state, **fields)).encode()))
+        return ["--input", str(path)]
+
+    return write
+
+
+STATE = {"jobs": JOBS, "nodes": NODES, "queues": []}
+
+
+def test_min_wait_lists_the_jobs_that_wait_that_long_at_the_time_of_collection(capsys, recorded):
+    source = recorded(STATE, observed_utc=["1970-01-02T01:00:00Z", "1970-01-02T01:00:01Z"])  # second 90000
+    code, output = run(capsys, "call", "list_jobs", "min_wait=3600", *source)
+    (job,) = json.loads(output)["structuredContent"]["jobs"]
+    assert code == 0 and (job["id"], job["reason"], job["submitted_at"]) == ("1", "Priority", "1970-01-01T00:16:40Z")
+    _, output = run(capsys, "call", "list_nodes", *source)
+    (node,) = json.loads(output)["structuredContent"]["nodes"]
+    assert (node["reason"], node["reason_since"]) == ("bad fan", "1970-01-01T00:16:40Z")
+
+
+def test_min_wait_is_refused_when_the_time_of_collection_is_unknown(capsys, recorded):
+    code, output = run(capsys, "call", "list_jobs", "min_wait=1", *recorded(STATE))
+    assert code == 1 and "time of collection" in json.loads(output)["content"][0]["text"]
+    assert run(capsys, "call", "list_jobs", *recorded(STATE))[0] == 0
+
+
+def test_only_documented_functions_of_qtop_are_used():
+    tree = ast.parse(open(qtop_mcp.mcp.__file__, encoding="utf-8").read())
+    imports = {(node.module, alias.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module.startswith("qtop") for alias in node.names}
+    assert imports == {("qtop_py", "__version__"), ("qtop_py.core_api", "anonymize_state"), ("qtop_py.core_api", "validate_cluster_state")} | {
+        ("qtop_py.metrics", name) for name in ("TIERS", "find_backend", "node_tier")
+    }

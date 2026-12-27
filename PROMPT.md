@@ -92,8 +92,9 @@ Deliver one phase per pull request series. Each needs regression tests and its o
 
 Status on 27 December 2026: phase 1 is released in qtop 0.9.20261221. It adds
 `qtop_py.audit.report()`, `schema/audit-report.schema.json` and a truthful `collected_at`. It has
-not been tried on a live cluster. Phase 2 has begun: `qtop_mcp.py` here has `serve`, `tools`, `call`
-and `config`, and imports the server from qtop. qtop 0.9.20261222 adds the hook for `qtop mcp`.
+not been tried on a live cluster. Phase 2 has begun: the server lives here, in
+`qtop_mcp_server.py`, beside the commands `serve`, `tools`, `call` and `config`. qtop 0.9.20261222
+adds `qtop mcp`, `--mcp-path`, the public functions the server needs, submit times and reasons.
 Phases 3 and 4 are planned for later.
 
 Until phase 3 works on real data, do not call qtop an assurance layer in its documentation.
@@ -103,7 +104,7 @@ Until phase 3 works on real data, do not call qtop an assurance layer in its doc
 1. In each result: `schema_version`, `staleness_seconds`, `source` and `complete`.
 2. Tools `capabilities` and `list_anomalies`, and a `doctor` command.
 3. Error kinds, with their own exit statuses.
-4. Move the server here, then add protocol version 2026-07-28, which has no `initialize` handshake.
+4. Add protocol version 2026-07-28, which has no `initialize` handshake.
 
 This repository uses SHA-256 object names and qtop/qtop uses SHA-1, so Git cannot merge or fetch
 between them: copy files, and name the qtop commit they came from in the commit message.
