@@ -7,7 +7,7 @@ A read-only [MCP](https://modelcontextprotocol.io) server and command line over 
 ```sh
 qtop-mcp serve -- -b slurm -A                          # for an MCP client, names masked
 qtop-mcp call list_nodes tier=free limit=5 -- -b slurm # one answer, as the client gets it
-qtop-mcp tools                                         # tools and their input schemas
+qtop-mcp tools                                         # tools and their schemas
 qtop-mcp config -- -b slurm -A                         # entry for a client's configuration
 ```
 
@@ -17,6 +17,10 @@ Arguments after `--` go to qtop, 0.9.20261222 or newer; with both in one environ
 Everything reported is the scheduler's own account, not an independent measurement.
 Masked names keep their meaning between calls of one server from qtop 0.9.20261222 on;
 each `qtop-mcp call` numbers them afresh.
+
+Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
+null if unknown) and where it comes from (`source`). `capabilities` counts the records that carry
+submit times, reasons and accelerators, so that "unknown" is not mistaken for "none".
 
 `list_jobs min_wait=3600` lists the jobs that have waited an hour. Jobs and nodes carry the reason
 and its time where the scheduler gives them; the user guide of qtop says which do.

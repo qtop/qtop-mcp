@@ -57,7 +57,7 @@ def test_initialize_negotiates_the_protocol_version_and_offers_only_tools(server
 
 def test_tools_are_read_only_with_closed_input_schemas(server):
     tools = call(server, "tools/list")["result"]["tools"]
-    assert [entry["name"] for entry in tools] == ["cluster_summary", "list_nodes", "list_jobs", "job_status"]
+    assert [entry["name"] for entry in tools] == ["cluster_summary", "list_nodes", "list_jobs", "job_status", "capabilities"]
     for entry in tools:
         assert entry["annotations"]["readOnlyHint"] is True and entry["inputSchema"]["additionalProperties"] is False
     assert tools[3]["inputSchema"]["required"] == ["job_id"]
@@ -70,6 +70,42 @@ def test_cluster_summary_counts_tiers_cores_gpus_and_queues(server):
     assert summary["jobs"] == {"total": 11, "running": 3, "queued": 8}
     assert [queue["name"] for queue in summary["queues"]] == ["debug", "gpu"]
     assert summary["collected_at"] is None and summary["file_modified_at"].endswith("Z")  # an -E export records no time
+
+
+@pytest.mark.parametrize("sample, backend", (("rack_draining", "slurm"), ("basic", "slurm")))
+def test_every_result_matches_its_output_schema(tmp_path, sample, backend):
+    jsonschema = pytest.importorskip("jsonschema")
+    server = mcp.Server(mcp.StateSource(["-b", backend, "-s", str(SAMPLE.with_name(sample))]))
+    schemas = {entry["name"]: entry["outputSchema"] for entry in mcp.tool_definitions()}
+    jobs = tool(server, "list_jobs")["jobs"]
+    calls = [(name, {}) for name in schemas if name != "job_status"] + [("job_status", {"job_id": job["id"]}) for job in jobs]
+    for name, arguments in calls:
+        result = tool(server, name, **arguments)
+        jsonschema.Draft202012Validator(schemas[name]).validate(result)
+        assert set(result) <= set(schemas[name]["properties"]), name  # nothing undescribed
+        assert 0 <= result["staleness_seconds"] < 120 and result["source"] == {"kind": "scheduler", "backend": backend}
+
+
+def test_submit_times_and_reasons_are_described_and_counted(tmp_path, export):
+    jsonschema = pytest.importorskip("jsonschema")
+    state = json.loads(Path(export).read_text())
+    state["jobs"][0].update(submit_time=1798000000, reason="Priority")
+    state["nodes"][0].update(reason="bad fan", reason_time=1798000000)
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    server = mcp.Server(mcp.StateSource(["-b", "slurm"], state_file=str(tmp_path / "state.json")))
+    results = {name: tool(server, name, **({"job_id": state["jobs"][0]["id"]} if name == "job_status" else {})) for name in mcp.TOOLS}
+    for name, result in results.items():
+        jsonschema.Draft202012Validator(mcp.output_schema(name)).validate(result)
+        assert set(result) <= set(mcp.output_schema(name)["properties"]), name
+    assert results["list_jobs"]["jobs"][0]["submitted_at"] == "2026-12-23T04:26:40Z" and results["list_nodes"]["nodes"][0]["reason"] == "bad fan"
+    assert [results["capabilities"]["facts"][name]["with_fact"] for name in ("job_submit_time", "job_reason", "node_reason")] == [1, 1, 1]
+
+
+def test_capabilities_tell_unknown_from_none(server):
+    result = tool(server, "capabilities")
+    assert result["facts"]["node_accelerators"] == {"records": 18, "with_fact": 18}
+    assert result["facts"]["job_submit_time"]["records"] == 11 and "consumed" in result["not_observed"]
+    assert result["staleness_seconds"] is None  # an -E export records no time
 
 
 def test_nodes_and_jobs_filter_and_truncate(server):

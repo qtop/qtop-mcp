@@ -20,7 +20,7 @@ def _parser() -> argparse.ArgumentParser:
     collection.add_argument("--cache-ttl", type=float, default=30.0, metavar="SECS", help="reuse a collected state this long (default 30)")
     collection.add_argument("--timeout", type=float, default=120.0, metavar="SECS", help="time limit of one qtop run (default 120)")
     verbs.add_parser("serve", parents=[collection], help="read-only MCP server over stdin and stdout")
-    verbs.add_parser("tools", help="print the tools with their input schemas as JSON")
+    verbs.add_parser("tools", help="print the tools with their input and output schemas as JSON")
     call = verbs.add_parser("call", parents=[collection], help="call one tool and print the exact MCP result")
     call.add_argument("tool", choices=sorted(mcp.TOOLS))
     call.add_argument("arguments", nargs="*", metavar="NAME=VALUE")

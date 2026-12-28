@@ -101,8 +101,11 @@ Until phase 3 works on real data, do not call qtop an assurance layer in its doc
 
 ### Next in phase 2
 
-1. In each result: `schema_version`, `staleness_seconds`, `source` and `complete`.
-2. Tools `capabilities` and `list_anomalies`, and a `doctor` command.
+Done: `outputSchema`, the tool `capabilities`, and `schema_version`, `staleness_seconds` and `source`
+in each result.
+
+1. In each result: `complete`, once qtop says which records it could not read.
+2. A tool `list_anomalies`, and a `doctor` command.
 3. Error kinds, with their own exit statuses.
 4. Add protocol version 2026-07-28, which has no `initialize` handshake.
 
