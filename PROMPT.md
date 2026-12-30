@@ -118,7 +118,9 @@ their own exit statuses, protocol version 2026-07-28 beside the older ones, and 
 Other Slurm MCP servers were read in December 2026, by their READMEs. Most submit and cancel jobs, which
 this one MUST NOT. Of the questions they answer without changing anything, these are still open here:
 
-4. What happened to a finished job: state, exit code, peak memory and efficiency, from `sacct`.
+4. What happened to a finished job: state, exit code, peak memory and efficiency, from `sacct`. `finished_jobs`
+   is a prototype of this in `qtop_mcp_finished.py`, tried on made-up output only. Its parsing breaks the rule
+   above that qtop-mcp holds none: once real output confirms it, it MUST move to qtop.
 5. When a waiting job is expected to start (`squeue --start`), and the limits and reservations that apply.
 6. Fair-share (`sshare`).
 

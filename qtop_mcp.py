@@ -31,6 +31,7 @@ def _parser() -> argparse.ArgumentParser:
     one_user.add_argument("--user", metavar="NAME", help="show only this user's jobs in full; hide the names and job IDs of all others")
     one_user.add_argument("--me", action="store_const", dest="user", const=ME, help="the same for the account that runs the server")
     collection.add_argument("--audit-dir", metavar="DIR", help="offer audit_report over the states qtop -w or --record saved in DIR")
+    collection.add_argument("--finished", metavar="FILE", help="offer finished_jobs (prototype) over this saved output of the sacct command in README.md")
     collection.add_argument("--sacct", metavar="FILE", help="let audit_report compare them with this saved sacct output")
     collection.add_argument("--audit-users", action="store_true", help="let audit_report name the users (default: user1, user2, ...)")
     verbs.add_parser("serve", parents=[collection], help="read-only MCP server over stdin and stdout")
@@ -59,7 +60,7 @@ CLIENTS: Dict[str, Callable[[List[str]], str]] = {
 def _server_command(args: argparse.Namespace, qtop_args: Sequence[str]) -> List[str]:
     """Return the command that starts serve with the options given to config; a client starts it from anywhere, so paths are absolute."""
     command = ["qtop-mcp", "serve"]
-    for name, path in (("--input", args.input), ("--audit-dir", args.audit_dir), ("--sacct", args.sacct)):
+    for name, path in (("--input", args.input), ("--audit-dir", args.audit_dir), ("--sacct", args.sacct), ("--finished", args.finished)):
         command += [name, path if args.ssh else os.path.abspath(path)] if path else []
     for name, value, default in (("--cache-ttl", args.cache_ttl, CACHE_TTL), ("--timeout", args.timeout, TIMEOUT)):
         command += [name, "%g" % value] if value != default else []
@@ -86,8 +87,8 @@ def doctor(server: mcp.Server) -> int:
     support = subprocess.run([sys.executable, "-m", "qtop_py.qtop", "--support-info"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, universal_newlines=True, check=False)
     print(support.stdout.strip() or "qtop --support-info failed with exit status %d" % support.returncode)
     status = 0
-    for name in (entry["name"] for entry in mcp.tool_definitions(server.audits is not None) if not entry["inputSchema"]["required"]):
-        if status and name != mcp.AUDIT:
+    for name in (entry["name"] for entry in mcp.tool_definitions(server.without) if not entry["inputSchema"]["required"]):
+        if status and name not in mcp.OPTIONS:
             continue  # the others read the same state: do not ask a failing scheduler again
         started = time.time()
         result = server.call_tool({"name": name})
@@ -119,6 +120,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     masked = any(re.match(r"-[A-Za-z]*A|--an", arg) for arg in qtop_args)  # also -GA and --anon
     if (args.user is not None) + masked + bool(args.audit_dir) > 1:
         parser.error("use one of -A, --user (or --me) and --audit-dir: each shows names that another one hides")
+    if args.finished and masked:
+        parser.error("--finished would show the names that -A masks; use one of them")
     if args.verb == "config":
         if args.ssh and args.ssh.startswith("-"):
             parser.error("--ssh needs a host, not an option of ssh")
@@ -126,7 +129,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     user = getpass.getuser() if args.user == ME else args.user
     source = mcp.StateSource(qtop_args, args.input, args.cache_ttl, args.timeout, user)
-    server = mcp.Server(source, mcp.AuditSource(args.audit_dir, args.sacct, args.audit_users) if args.audit_dir else None)
+    jobs = mcp.FinishedSource(args.finished, user) if args.finished else None
+    server = mcp.Server(source, mcp.AuditSource(args.audit_dir, args.sacct, args.audit_users) if args.audit_dir else None, jobs)
     if args.verb == "serve":
         server.serve(sys.stdin.buffer, sys.stdout.buffer)
         return 0
