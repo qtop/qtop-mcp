@@ -183,6 +183,11 @@ def test_collection_runs_qtop_with_server_start_arguments_only(monkeypatch, expo
     assert not any("$(id)" in arg or "/etc" in arg for arg in commands[0] + commands[1])
 
 
+@pytest.mark.parametrize("given", (["-b", "slurm"], ["--batch-system", "slurm"], ["--batch-system=slurm"], ["--batchSystem", "slurm"], ["--batchSystem=slurm"]))
+def test_the_scheduler_is_known_by_each_name_of_the_option(export, given):
+    assert tool(mcp.Server(mcp.StateSource(given, state_file=export)), "list_nodes")["source"]["backend"] == "slurm"
+
+
 def test_a_masked_name_keeps_its_meaning_when_other_jobs_end(monkeypatch, export):
     state = json.loads(Path(export).read_text())
     ended = state["jobs"][0]
