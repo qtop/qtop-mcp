@@ -58,4 +58,6 @@ tool argument can name a file. Users appear as `user1`, `user2`, ... unless you 
 IDs, node names and file paths are shown, so `--audit-dir` refuses to run together with `-A`.
 Agreement with `sacct` is no independent proof: both repeat what Slurm's controller said.
 
-Tests: `python -m pytest`, with `PYTHONPATH` set to a qtop checkout for those that read its samples. Not published on PyPI.
+Tests: `python -m pytest`, with `PYTHONPATH` set to a qtop checkout for those that read its samples.
+`conformance/cases.json` holds requests and answers as plain JSON; `QTOP_MCP_COMMAND` names another
+implementation to run them against. Not published on PyPI.
