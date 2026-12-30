@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 from collections import OrderedDict
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from zlib import error as ZlibError
 
 from qtop_py import __version__, audit
@@ -43,6 +43,7 @@ INSTRUCTIONS = (
 
 
 ERROR_KEY = "qtop/error"  # in _meta, since structuredContent must match the tool's outputSchema
+ANOMALIES = ("unavailable_node", "jobs_on_unavailable_node", "overcommitted", "device_held_twice", "unlisted_jobs")
 AUDIT = "audit_report"  # the one tool that reads recorded states, not the current one
 View = Callable[[Mapping[str, Any], Any, Mapping[str, Any]], Dict[str, Any]]  # (state, backend, arguments) -> result
 
@@ -291,6 +292,49 @@ def job_status(state: Mapping[str, Any], backend: Any, arguments: Mapping[str, A
     return result
 
 
+def _overcommitted(node: Mapping[str, Any]) -> Dict[str, Dict[str, int]]:
+    """Return {resource: {configured, allocated}} of what the scheduler gave out more often than the node has it."""
+    counts: Dict[str, Dict[str, int]] = OrderedDict([("cpu", {"configured": int(node.get("np", 0)), "allocated": len(node.get("core_job_map", {}))})])
+    for field, key in (("gpu_configured", "configured"), ("gpu_used", "allocated")):
+        for resource in node.get(field) or []:
+            name = "/".join(filter(None, (resource.get("kind", "gpu"), resource.get("mig_profile"))))
+            counts.setdefault(name, {"configured": 0, "allocated": 0})[key] += resource["count"]
+    return OrderedDict((name, count) for name, count in counts.items() if count["allocated"] > count["configured"])
+
+
+def _shared_devices(node: Mapping[str, Any]) -> List[str]:
+    """Return the jobs that the scheduler gave a whole device which another job holds as well."""
+    holders: Dict[int, List[str]] = {}
+    for binding in node.get("gpu_bindings") or []:
+        if binding.get("kind", "gpu") == "gpu" and binding.get("mig_profile") is None:
+            for index in binding.get("device_indices") or []:
+                holders.setdefault(index, []).append(binding["job_id"])
+    return list(OrderedDict.fromkeys(job for jobs in holders.values() if len(set(jobs)) > 1 for job in jobs))
+
+
+def _node_anomalies(node: Mapping[str, Any], backend: Any, listed: Set[str]) -> List[Dict[str, Any]]:
+    jobs = _node_jobs(node)
+    found: List[Tuple[str, List[str], List[Tuple[str, Any]]]] = []
+    if node_tier(node, backend) == "unavailable":
+        found.append(("jobs_on_unavailable_node" if jobs else "unavailable_node", jobs, [("state", node.get("state", ""))] + _details(node, "reason_time", "reason_since")))
+    overcommitted, sharing, unlisted = _overcommitted(node), _shared_devices(node), [job for job in jobs if job not in listed]
+    if overcommitted:
+        found.append(("overcommitted", jobs, [("resources", overcommitted)]))
+    if sharing:
+        found.append(("device_held_twice", sharing, []))
+    if unlisted:
+        found.append(("unlisted_jobs", unlisted, []))
+    return [OrderedDict([("kind", kind), ("node", node["domainname"]), ("jobs", names)] + more) for kind, names, more in found]
+
+
+def list_anomalies(state: Mapping[str, Any], backend: Any, arguments: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return what does not fit together in the scheduler's own account, up to limit."""
+    listed = {job["id"] for job in state["jobs"]}
+    found = [entry for node in state["nodes"] for entry in _node_anomalies(node, backend, listed) if arguments.get("kind") in (None, entry["kind"])]
+    counts, limit = OrderedDict((kind, sum(1 for entry in found if entry["kind"] == kind)) for kind in ANOMALIES), arguments.get("limit", 100)
+    return OrderedDict([("counts", counts), ("matched", len(found)), ("anomalies", found[:limit]), ("truncated", len(found) > limit)])
+
+
 def capabilities(state: Mapping[str, Any], backend: Any, arguments: Mapping[str, Any]) -> Dict[str, Any]:
     """Return which optional facts the records carry, and which states of a resource nobody observed here."""
     jobs, nodes = state["jobs"], state["nodes"]
@@ -383,6 +427,23 @@ OUTPUTS = {
         placement=_list(_PLACEMENT),
         waiting=_object(listed_position=_COUNT, listed_waiting_in_queue=_COUNT, queue_nodes_with_free_cpus=_COUNT, note=_STRING),
     ),
+    "list_anomalies": _object(
+        counts=_object(**{kind: _COUNT for kind in ANOMALIES}),
+        matched=_COUNT,
+        anomalies=_list(
+            _object(
+                ("state", "reason", "reason_since", "resources"),
+                kind={"type": "string", "enum": list(ANOMALIES)},
+                node=_STRING,
+                jobs=_NAMES,
+                state=_STRING,
+                reason=_STRING,
+                reason_since=_UTC,
+                resources={"type": "object", "additionalProperties": _object(configured=_COUNT, allocated=_COUNT)},
+            )
+        ),
+        truncated={"type": "boolean"},
+    ),
     "capabilities": _object(
         qtop_version=_STRING,
         facts={"type": "object", "additionalProperties": _FACT, "description": "How many records carry each fact; none may mean unknown, not absent."},
@@ -449,6 +510,15 @@ TOOLS: "OrderedDict[str, Tuple[str, Dict[str, Dict[str, Any]], Optional[View]]]"
                 "One job: its record, the nodes, cores and accelerator devices it holds, or, while it waits, its listed position in its queue.",
                 {"job_id": _TEXT},
                 job_status,
+            ),
+        ),
+        (
+            "list_anomalies",
+            (
+                "What does not fit in the scheduler's own account: unavailable nodes and the jobs on them, resources given out beyond what a node has "
+                "(some sites allow that) or twice, jobs on nodes that the job list lacks. An empty list proves no health.",
+                {"kind": {"type": "string", "enum": list(ANOMALIES)}, "limit": _LIMIT},
+                list_anomalies,
             ),
         ),
         (

@@ -58,8 +58,7 @@ Hours of an allocated GPU are not consumption. A state nobody observed is unknow
 ### SHOULD
 
 1. Compare allocation with saved GPU telemetry, joined by node, device and time.
-2. A tool `list_anomalies`.
-3. Add requested resources, for example from `sacct`.
+2. Add requested resources, for example from `sacct`.
 3. Compare two states or two reports by meaning, not by text.
 4. Turn existing scheduler traces into a benchmark: inject known faults, then score how many a
    verifier finds and how many false alarms it raises.
@@ -104,14 +103,13 @@ Until phase 3 works on real data, do not call qtop an assurance layer in its doc
 
 ### Next in phase 2
 
-Done: `outputSchema`, the tools `capabilities` and `audit_report`, `doctor`, error kinds with
+Done: `outputSchema`, the tools `capabilities`, `audit_report` and `list_anomalies`, `doctor`, error kinds with
 their own exit statuses, and `schema_version`,
 `staleness_seconds`, `source` and qtop's own `diagnostics` in each result.
 
 1. In each result: `complete`. Needs qtop first: it leaves its counters out both when every row was read
    and when the backend counts nothing, so today their absence proves neither.
-2. A tool `list_anomalies`.
-3. Add protocol version 2026-07-28, which has no `initialize` handshake.
+2. Add protocol version 2026-07-28, which has no `initialize` handshake.
 
 This repository uses SHA-256 object names and qtop/qtop uses SHA-1, so Git cannot merge or fetch
 between them: copy files, and name the qtop commit they came from in the commit message.

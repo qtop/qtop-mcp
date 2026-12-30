@@ -58,7 +58,7 @@ def test_initialize_negotiates_the_protocol_version_and_offers_only_tools(server
 def test_tools_are_read_only_with_closed_input_schemas(server):
     tools = call(server, "tools/list")["result"]["tools"]
     assert "audit_report" in [entry["name"] for entry in mcp.tool_definitions()]  # offered only where a directory was given
-    assert [entry["name"] for entry in tools] == ["cluster_summary", "list_nodes", "list_jobs", "job_status", "capabilities"]
+    assert [entry["name"] for entry in tools] == ["cluster_summary", "list_nodes", "list_jobs", "job_status", "list_anomalies", "capabilities"]
     for entry in tools:
         assert entry["annotations"]["readOnlyHint"] is True and entry["inputSchema"]["additionalProperties"] is False
     assert tools[3]["inputSchema"]["required"] == ["job_id"]
@@ -153,6 +153,45 @@ def test_arguments_outside_the_schema_are_tool_errors(server, arguments, message
     result = tool(server, "list_jobs", **arguments)
     assert result["isError"] is True and message in result["content"][0]["text"]
     assert tool(server, "list_nodes", tier="busy")["isError"] is True
+
+
+GPU = {"type": None, "mig_profile": None, "parent_gpu_uuid": None, "device_indices": None}
+
+
+def _node(name, jobs, **fields):
+    return dict({"domainname": name, "np": 2, "state": "b", "qname": ["q"], "core_job_map": dict(enumerate(jobs))}, **fields)
+
+
+def test_anomalies_name_what_does_not_fit_and_nothing_else(tmp_path):
+    jsonschema = pytest.importorskip("jsonschema")
+    held = [dict(GPU, count=1, device_indices=[0], job_id=job) for job in ("1", "2")]
+    mig = [dict(GPU, count=1, mig_profile="1g.5gb", device_indices=[0], job_id=job) for job in ("1", "2")]
+    nodes = [
+        _node("fine", ["1", "2"], gpu_configured=[dict(GPU, count=2)], gpu_used=[dict(GPU, count=2)], gpu_bindings=[held[0], dict(held[1], device_indices=[1])]),
+        _node("mig", ["1", "2"], gpu_bindings=mig),
+        _node("off", [], state="d", reason="bad fan", qname=["q", None]),
+        _node("lost", ["2"], state="d"),
+        _node("over", ["1"], gpu_configured=[dict(GPU, count=2)], gpu_used=[dict(GPU, count=3)]),
+        _node("twice", ["1", "2"], gpu_bindings=held),
+        _node("ghost", ["1", "9"]),
+    ]
+    state = {"jobs": [{"id": job, "user": "u", "state": "R", "queue": "q"} for job in ("1", "2")], "queues": [], "nodes": nodes}
+    for node in nodes:
+        node["core_job_map"] = {str(core): job for core, job in node["core_job_map"].items()}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    server = mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json")))
+    result = tool(server, "list_anomalies")
+    jsonschema.Draft202012Validator(mcp.output_schema("list_anomalies")).validate(result)
+    assert [(found["kind"], found["node"], found["jobs"]) for found in result["anomalies"]] == [
+        ("unavailable_node", "off", []),
+        ("jobs_on_unavailable_node", "lost", ["2"]),
+        ("overcommitted", "over", ["1"]),
+        ("device_held_twice", "twice", ["1", "2"]),
+        ("unlisted_jobs", "ghost", ["9"]),
+    ]
+    assert tool(server, "list_nodes", tier="unavailable")["nodes"][0]["queues"] == ["q"]  # a null queue name is left out
+    assert result["anomalies"][0]["reason"] == "bad fan" and result["anomalies"][2]["resources"] == {"gpu": {"configured": 2, "allocated": 3}}
+    assert set(result["counts"].values()) == {1} and tool(server, "list_anomalies", kind="overcommitted")["matched"] == 1
 
 
 def test_protocol_errors_and_notifications(server):

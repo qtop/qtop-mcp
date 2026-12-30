@@ -71,7 +71,7 @@ def test_each_kind_of_error_has_its_exit_status(capsys, argv, status):
 
 def test_doctor_tries_every_tool_once_and_stops_asking_a_failing_scheduler(capsys, monkeypatch):
     code, output = run(capsys, "doctor", *DEMO)
-    assert code == 0 and output.startswith("qtop: ") and output.count(" ok, ") == 4
+    assert code == 0 and output.startswith("qtop: ") and output.count(" ok, ") == 5
     asked = []
     monkeypatch.setattr(qtop_mcp.mcp.StateSource, "_collect", lambda self: asked.append(1) or (_ for _ in ()).throw(qtop_mcp.mcp.ToolError("timeout", "too slow")))
     code, output = run(capsys, "doctor", *DEMO)
