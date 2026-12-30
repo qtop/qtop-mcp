@@ -32,6 +32,10 @@ each `qtop-mcp call` numbers them afresh.
 
 It speaks protocol version 2026-07-28, which has no handshake, and 2025-11-25 to 2024-11-05 with one.
 
+`--input DIR` answers from the newest `qtop_state_*.json.gz` in a directory and runs no scheduler command.
+`--me`, or `--user NAME`, shows that user's jobs in full; everybody else's become `other-1`, `other-2`, ...
+of the user `(other)`, while totals stay those of the whole cluster.
+
 Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
 null if unknown) and where it comes from (`source`). `diagnostics` appears when qtop could not read
 or match something, with its counts; `complete` says whether every record was read, or null where qtop cannot tell: before

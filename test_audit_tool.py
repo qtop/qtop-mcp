@@ -88,7 +88,18 @@ def test_the_directory_is_fixed_when_the_server_starts(capsys, recorded, tmp_pat
     assert code == 6 and "no usable samples" in answer["content"][0]["text"]
 
 
-@pytest.mark.parametrize("argv", (["--sacct", "x"], ["--audit-users"], ["--audit-dir", "x", "--", "-A"], ["--audit-dir", "x", "--", "-GA"], ["--audit-dir", "x", "--", "--anon"]))
+@pytest.mark.parametrize(
+    "argv",
+    (
+        ["--sacct", "x"],
+        ["--audit-users"],
+        ["--audit-dir", "x", "--me"],
+        ["--user", "a", "--", "-A"],
+        ["--audit-dir", "x", "--", "-A"],
+        ["--audit-dir", "x", "--", "-GA"],
+        ["--audit-dir", "x", "--", "--anon"],
+    ),
+)
 def test_options_that_do_not_fit_together_are_refused(capsys, argv):
     with pytest.raises(SystemExit) as stopped:
         qtop_mcp.main(["call", "audit_report"] + argv)

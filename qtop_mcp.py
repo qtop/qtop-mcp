@@ -1,6 +1,7 @@
 """qtop-mcp: serve, list and call qtop's read-only MCP tools, also as "qtop mcp"."""
 
 import argparse
+import getpass
 import json
 import logging
 import re
@@ -12,6 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import qtop_mcp_server as mcp
 
 EXIT_USAGE = 2
+ME = ""  # --me; the name is looked up where the server runs
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -22,6 +24,9 @@ def _parser() -> argparse.ArgumentParser:
     collection.add_argument("--input", metavar="PATH", help="never run a scheduler command: read this qtop -E export, recorded state, or the newest one in this directory")
     collection.add_argument("--cache-ttl", type=float, default=30.0, metavar="SECS", help="reuse a collected state this long (default 30)")
     collection.add_argument("--timeout", type=float, default=120.0, metavar="SECS", help="time limit of one qtop run (default 120)")
+    one_user = collection.add_mutually_exclusive_group()
+    one_user.add_argument("--user", metavar="NAME", help="show only this user's jobs in full; hide the names and job IDs of all others")
+    one_user.add_argument("--me", action="store_const", dest="user", const=ME, help="the same for the account that runs the server")
     collection.add_argument("--audit-dir", metavar="DIR", help="offer audit_report over the states qtop -w or --record saved in DIR")
     collection.add_argument("--sacct", metavar="FILE", help="let audit_report compare them with this saved sacct output")
     collection.add_argument("--audit-users", action="store_true", help="let audit_report name the users (default: user1, user2, ...)")
@@ -85,9 +90,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("with --input, only -A and -b SCHEDULER can follow --: nothing is collected")
     if (args.sacct or args.audit_users) and not args.audit_dir:
         parser.error("--sacct and --audit-users need --audit-dir")
-    source = mcp.StateSource(qtop_args, args.input, args.cache_ttl, args.timeout)
-    if args.audit_dir and any(re.match(r"-[A-Za-z]*A|--an", arg) for arg in qtop_args):  # also -GA and --anon
-        parser.error("--audit-dir would show the names that -A masks; use one of them")
+    masked = any(re.match(r"-[A-Za-z]*A|--an", arg) for arg in qtop_args)  # also -GA and --anon
+    if (args.user is not None) + masked + bool(args.audit_dir) > 1:
+        parser.error("use one of -A, --user (or --me) and --audit-dir: each shows names that another one hides")
+    user = getpass.getuser() if args.user == ME else args.user
+    source = mcp.StateSource(qtop_args, args.input, args.cache_ttl, args.timeout, user)
     server = mcp.Server(source, mcp.AuditSource(args.audit_dir, args.sacct, args.audit_users) if args.audit_dir else None)
     if args.verb == "serve":
         server.serve(sys.stdin.buffer, sys.stdout.buffer)
