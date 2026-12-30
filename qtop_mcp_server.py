@@ -383,10 +383,17 @@ OUTPUTS = {
 }
 
 
+_DIAGNOSTICS = {
+    "type": "object",
+    "additionalProperties": {"type": "object", "additionalProperties": _COUNT},
+    "description": "What qtop counted while collecting, such as rows it could not read; left out if it counted nothing, which does not prove that all was read.",
+}
+
+
 def output_schema(name: str) -> Dict[str, Any]:
     """Return the JSON Schema of a tool's structuredContent."""
     own = OUTPUTS[name]
-    return {"type": "object", "properties": dict(ENVELOPE, file_modified_at=_UTC, **own["properties"]), "required": list(ENVELOPE) + own["required"]}
+    return {"type": "object", "properties": dict(ENVELOPE, file_modified_at=_UTC, diagnostics=_DIAGNOSTICS, **own["properties"]), "required": list(ENVELOPE) + own["required"]}
 
 
 # --- the tool table -----------------------------------------------------------------------------
@@ -519,7 +526,8 @@ class Server(object):
             raise ToolError("min_wait needs the time of collection, which this file does not record")
         arguments[NOW] = _seconds(when)
         scheduler = self.source.scheduler(state)
-        return when, scheduler, view(state, find_backend(scheduler), arguments)
+        noted = {key: value for key, value in state.items() if key.endswith("_diagnostics")}
+        return dict(when, **({"diagnostics": noted} if noted else {})), scheduler, view(state, find_backend(scheduler), arguments)
 
     def call_tool(self, params: Mapping[str, Any]) -> Dict[str, Any]:
         """Answer tools/call; argument and collection problems are isError results."""

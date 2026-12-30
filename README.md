@@ -19,7 +19,8 @@ Masked names keep their meaning between calls of one server from qtop 0.9.202612
 each `qtop-mcp call` numbers them afresh.
 
 Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
-null if unknown) and where it comes from (`source`). `capabilities` counts the records that carry
+null if unknown) and where it comes from (`source`). `diagnostics` appears when qtop could not read
+or match something, with its counts. `capabilities` counts the records that carry
 submit times, reasons and accelerators, so that "unknown" is not mistaken for "none".
 
 `list_jobs min_wait=3600` lists the jobs that have waited an hour. Jobs and nodes carry the reason

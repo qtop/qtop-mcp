@@ -102,6 +102,15 @@ def test_submit_times_and_reasons_are_described_and_counted(tmp_path, export):
     assert [results["capabilities"]["facts"][name]["with_fact"] for name in ("job_submit_time", "job_reason", "node_reason")] == [1, 1, 1]
 
 
+def test_rows_that_qtop_could_not_read_are_reported_with_every_result(tmp_path, export, server):
+    jsonschema = pytest.importorskip("jsonschema")
+    state = dict(json.loads(Path(export).read_text()), slurm_diagnostics={"rejected_squeue_rows": 2})
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    result = tool(mcp.Server(mcp.StateSource(["-b", "slurm"], state_file=str(tmp_path / "state.json"))), "cluster_summary")
+    jsonschema.Draft202012Validator(mcp.output_schema("cluster_summary")).validate(result)
+    assert result["diagnostics"] == {"slurm_diagnostics": {"rejected_squeue_rows": 2}} and "diagnostics" not in tool(server, "cluster_summary")
+
+
 def test_capabilities_tell_unknown_from_none(server):
     result = tool(server, "capabilities")
     assert result["facts"]["node_accelerators"] == {"records": 18, "with_fact": 18}
