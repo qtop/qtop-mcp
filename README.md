@@ -19,10 +19,25 @@ Masked names keep their meaning between calls of one server from qtop 0.9.202612
 each `qtop-mcp call` numbers them afresh.
 
 Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
-null if unknown) and where it comes from (`source`). `capabilities` counts the records that carry
+null if unknown) and where it comes from (`source`). `diagnostics` appears when qtop could not read
+or match something, with its counts. `capabilities` counts the records that carry
 submit times, reasons and accelerators, so that "unknown" is not mistaken for "none".
 
 `list_jobs min_wait=3600` lists the jobs that have waited an hour. Jobs and nodes carry the reason
 and its time where the scheduler gives them; the user guide of qtop says which do.
+
+## Audit recorded states
+
+```sh
+qtop-mcp serve --audit-dir /var/lib/qtop-audit -- -b slurm                      # offers audit_report as well
+qtop-mcp call audit_report --audit-dir /var/lib/qtop-audit --sacct sacct.txt    # one report
+```
+
+`audit_report` gives the report of `python -m qtop_py.audit` over the states that `qtop -w` or
+`qtop --record` saved: device-hours per user, the gaps, the files it could not read and, with `--sacct`, where
+Slurm's accounting disagrees. Arguments such as `max_gap=900` go before the options. The directory and the `sacct` file are fixed when the server starts; no
+tool argument can name a file. Users appear as `user1`, `user2`, ... unless you add `--audit-users`; job
+IDs, node names and file paths are shown, so `--audit-dir` refuses to run together with `-A`.
+Agreement with `sacct` is no independent proof: both repeat what Slurm's controller said.
 
 Tests: `python -m pytest`, with `PYTHONPATH` set to a qtop checkout for those that read its samples. Not published on PyPI.

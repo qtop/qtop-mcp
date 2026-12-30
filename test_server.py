@@ -57,6 +57,7 @@ def test_initialize_negotiates_the_protocol_version_and_offers_only_tools(server
 
 def test_tools_are_read_only_with_closed_input_schemas(server):
     tools = call(server, "tools/list")["result"]["tools"]
+    assert "audit_report" in [entry["name"] for entry in mcp.tool_definitions()]  # offered only where a directory was given
     assert [entry["name"] for entry in tools] == ["cluster_summary", "list_nodes", "list_jobs", "job_status", "capabilities"]
     for entry in tools:
         assert entry["annotations"]["readOnlyHint"] is True and entry["inputSchema"]["additionalProperties"] is False
@@ -78,7 +79,7 @@ def test_every_result_matches_its_output_schema(tmp_path, sample, backend):
     server = mcp.Server(mcp.StateSource(["-b", backend, "-s", str(SAMPLE.with_name(sample))]))
     schemas = {entry["name"]: entry["outputSchema"] for entry in mcp.tool_definitions()}
     jobs = tool(server, "list_jobs")["jobs"]
-    calls = [(name, {}) for name in schemas if name != "job_status"] + [("job_status", {"job_id": job["id"]}) for job in jobs]
+    calls = [(name, {}) for name in schemas if name not in ("job_status", "audit_report")] + [("job_status", {"job_id": job["id"]}) for job in jobs]
     for name, arguments in calls:
         result = tool(server, name, **arguments)
         jsonschema.Draft202012Validator(schemas[name]).validate(result)
@@ -93,12 +94,21 @@ def test_submit_times_and_reasons_are_described_and_counted(tmp_path, export):
     state["nodes"][0].update(reason="bad fan", reason_time=1798000000)
     (tmp_path / "state.json").write_text(json.dumps(state))
     server = mcp.Server(mcp.StateSource(["-b", "slurm"], state_file=str(tmp_path / "state.json")))
-    results = {name: tool(server, name, **({"job_id": state["jobs"][0]["id"]} if name == "job_status" else {})) for name in mcp.TOOLS}
+    results = {name: tool(server, name, **({"job_id": state["jobs"][0]["id"]} if name == "job_status" else {})) for name in mcp.TOOLS if name != "audit_report"}
     for name, result in results.items():
         jsonschema.Draft202012Validator(mcp.output_schema(name)).validate(result)
         assert set(result) <= set(mcp.output_schema(name)["properties"]), name
     assert results["list_jobs"]["jobs"][0]["submitted_at"] == "2026-12-23T04:26:40Z" and results["list_nodes"]["nodes"][0]["reason"] == "bad fan"
     assert [results["capabilities"]["facts"][name]["with_fact"] for name in ("job_submit_time", "job_reason", "node_reason")] == [1, 1, 1]
+
+
+def test_rows_that_qtop_could_not_read_are_reported_with_every_result(tmp_path, export, server):
+    jsonschema = pytest.importorskip("jsonschema")
+    state = dict(json.loads(Path(export).read_text()), slurm_diagnostics={"rejected_squeue_rows": 2})
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    result = tool(mcp.Server(mcp.StateSource(["-b", "slurm"], state_file=str(tmp_path / "state.json"))), "cluster_summary")
+    jsonschema.Draft202012Validator(mcp.output_schema("cluster_summary")).validate(result)
+    assert result["diagnostics"] == {"slurm_diagnostics": {"rejected_squeue_rows": 2}} and "diagnostics" not in tool(server, "cluster_summary")
 
 
 def test_capabilities_tell_unknown_from_none(server):
@@ -181,6 +191,11 @@ def test_collection_runs_qtop_with_server_start_arguments_only(monkeypatch, expo
     assert len(commands) == 2 and commands[0][:-1] == commands[1][:-1]  # only the temporary savepath differs
     assert commands[0][3:5] == ["-b", "slurm"] and commands[0][5:9] == ["-E", "-O", "-c", "OFF"]  # the server itself applies -A
     assert not any("$(id)" in arg or "/etc" in arg for arg in commands[0] + commands[1])
+
+
+@pytest.mark.parametrize("given", (["-b", "slurm"], ["--batch-system", "slurm"], ["--batch-system=slurm"], ["--batchSystem", "slurm"], ["--batchSystem=slurm"]))
+def test_the_scheduler_is_known_by_each_name_of_the_option(export, given):
+    assert tool(mcp.Server(mcp.StateSource(given, state_file=export)), "list_nodes")["source"]["backend"] == "slurm"
 
 
 def test_a_masked_name_keeps_its_meaning_when_other_jobs_end(monkeypatch, export):
