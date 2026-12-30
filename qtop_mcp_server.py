@@ -418,7 +418,7 @@ def list_anomalies(state: Mapping[str, Any], backend: Any, arguments: Mapping[st
 def capabilities(state: Mapping[str, Any], backend: Any, arguments: Mapping[str, Any]) -> Dict[str, Any]:
     """Return which optional facts the records carry, and which states of a resource nobody observed here."""
     jobs, nodes = state["jobs"], state["nodes"]
-    absent = (None, "", [])  # a load of 0 is a fact
+    absent: Tuple[Any, ...] = (None, "", [])  # a load of 0 is a fact
     facts = (
         ("job_submit_time", jobs, "submit_time"),
         ("job_reason", jobs, "reason"),
