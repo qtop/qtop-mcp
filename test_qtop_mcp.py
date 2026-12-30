@@ -51,7 +51,31 @@ def test_wrong_usage_exits_with_2(argv, capsys):
 
 def test_an_argument_outside_the_schema_is_a_tool_error(capsys):
     code, output = run(capsys, "call", "list_nodes", "tier=busy", *DEMO)
-    assert code == 1 and json.loads(output)["isError"] is True
+    assert code == 2 and json.loads(output)["isError"] is True
+
+
+@pytest.mark.parametrize(
+    ("argv", "status"),
+    (
+        (["job_status", "job_id=none", *DEMO], 3),
+        (["list_nodes", "--", "-b", "nosuch"], 4),
+        (["list_nodes", "--timeout", "0.01", *DEMO], 5),
+        (["list_nodes", "--input", "/nonexistent"], 6),
+    ),
+)
+def test_each_kind_of_error_has_its_exit_status(capsys, argv, status):
+    code, output = run(capsys, "call", *argv)
+    failure = json.loads(output)["_meta"]["qtop/error"]
+    assert code == status and qtop_mcp.mcp.KINDS[failure["kind"]] == (status, failure["retryable"])
+
+
+def test_doctor_tries_every_tool_once_and_stops_asking_a_failing_scheduler(capsys, monkeypatch):
+    code, output = run(capsys, "doctor", *DEMO)
+    assert code == 0 and output.startswith("qtop: ") and output.count(" ok, ") == 4
+    asked = []
+    monkeypatch.setattr(qtop_mcp.mcp.StateSource, "_collect", lambda self: asked.append(1) or (_ for _ in ()).throw(qtop_mcp.mcp.ToolError("timeout", "too slow")))
+    code, output = run(capsys, "doctor", *DEMO)
+    assert (code, len(asked)) == (5, 1) and "timeout: too slow" in output
 
 
 def test_config_starts_the_server_with_the_given_qtop_arguments(capsys):
@@ -93,7 +117,7 @@ def test_min_wait_lists_the_jobs_that_wait_that_long_at_the_time_of_collection(c
 
 def test_min_wait_is_refused_when_the_time_of_collection_is_unknown(capsys, recorded):
     code, output = run(capsys, "call", "list_jobs", "min_wait=1", *recorded(STATE))
-    assert code == 1 and "time of collection" in json.loads(output)["content"][0]["text"]
+    assert code == 6 and "time of collection" in json.loads(output)["content"][0]["text"]
     assert run(capsys, "call", "list_jobs", *recorded(STATE))[0] == 0
 
 

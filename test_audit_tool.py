@@ -79,13 +79,13 @@ def test_a_report_matches_its_schemas_and_never_looks_fresh(capsys, recorded):
 
 def test_the_directory_is_fixed_when_the_server_starts(capsys, recorded, tmp_path):
     code, answer = call(capsys)
-    assert code == 1 and "--audit-dir" in answer["content"][0]["text"]
+    assert code == 2 and "--audit-dir" in answer["content"][0]["text"]
     for argument in ("directory", "sacct", "paths"):
         code, answer = call(capsys, "%s=/etc" % argument, "--audit-dir", recorded[0])
-        assert code == 1 and "unknown arguments" in answer["content"][0]["text"]
+        assert code == 2 and "unknown arguments" in answer["content"][0]["text"]
     (tmp_path / "empty").mkdir()
     code, answer = call(capsys, "--audit-dir", str(tmp_path / "empty"))
-    assert code == 1 and "no usable samples" in answer["content"][0]["text"]
+    assert code == 6 and "no usable samples" in answer["content"][0]["text"]
 
 
 @pytest.mark.parametrize("argv", (["--sacct", "x"], ["--audit-users"], ["--audit-dir", "x", "--", "-A"], ["--audit-dir", "x", "--", "-GA"], ["--audit-dir", "x", "--", "--anon"]))

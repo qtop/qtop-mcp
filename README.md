@@ -7,12 +7,24 @@ A read-only [MCP](https://modelcontextprotocol.io) server and command line over 
 ```sh
 qtop-mcp serve -- -b slurm -A                          # for an MCP client, names masked
 qtop-mcp call list_nodes tier=free limit=5 -- -b slurm # one answer, as the client gets it
+qtop-mcp doctor -- -b slurm                            # check qtop, one collection and every tool
 qtop-mcp tools                                         # tools and their schemas
 qtop-mcp config -- -b slurm -A                         # entry for a client's configuration
 ```
 
 Arguments after `--` go to qtop, 0.9.20261222 or newer; with both in one environment,
-`qtop mcp ...` does the same. `qtop mcp --mcp-path /path/to/qtop_mcp.py ...` runs a checkout instead. Exit status: 0, 1 for a tool error, 2 for wrong usage.
+`qtop mcp ...` does the same. `qtop mcp --mcp-path /path/to/qtop_mcp.py ...` runs a checkout instead.
+
+| Exit status | Kind of error | Try again? |
+|---|---|---|
+| 0 | none | |
+| 2 | `invalid_argument`, or wrong usage | no |
+| 3 | `not_found`: no such job in the current state | later |
+| 4 | `collection_failed`: the scheduler or qtop did | later |
+| 5 | `timeout`: raise `--timeout` | later |
+| 6 | `unreadable`: a saved file that cannot give the answer | no |
+
+A client finds the same kind at the start of the error's text, and in `_meta` under `qtop/error`.
 
 Everything reported is the scheduler's own account, not an independent measurement.
 Masked names keep their meaning between calls of one server from qtop 0.9.20261222 on;

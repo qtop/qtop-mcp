@@ -42,12 +42,26 @@ INSTRUCTIONS = (
 )
 
 
+ERROR_KEY = "qtop/error"  # in _meta, since structuredContent must match the tool's outputSchema
 AUDIT = "audit_report"  # the one tool that reads recorded states, not the current one
 View = Callable[[Mapping[str, Any], Any, Mapping[str, Any]], Dict[str, Any]]  # (state, backend, arguments) -> result
 
 
+KINDS = {  # of tool errors: (exit status of the command line, whether the same call may succeed later)
+    "invalid_argument": (2, False),
+    "not_found": (3, True),  # a job may not be listed yet
+    "collection_failed": (4, True),
+    "timeout": (5, True),
+    "unreadable": (6, False),  # a saved state or report that does not support the answer
+}
+
+
 class ToolError(Exception):
-    """A tool call qtop cannot answer: reported to the model as an isError result, not a protocol error."""
+    """A tool call qtop cannot answer: reported to the model as an isError result of one of KINDS, not a protocol error."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 def _utc_text(seconds: float) -> str:
@@ -106,18 +120,18 @@ class StateSource(object):
                     command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, universal_newlines=True, timeout=self.timeout
                 )
             except subprocess.TimeoutExpired as error:
-                raise ToolError("qtop did not finish within %d s" % self.timeout) from error
+                raise ToolError("timeout", "qtop did not finish within %d s" % self.timeout) from error
             if result.returncode != 0:
                 last = [line for line in result.stderr.splitlines() if line.strip()][-1:] or ["exit status %d" % result.returncode]
-                raise ToolError("qtop failed: %s" % last[0][:500])
+                raise ToolError("collection_failed", "qtop failed: %s" % last[0][:500])
             exports = sorted(glob.glob(os.path.join(savepath, "qtop_json_*.json")))
             if not exports:
-                raise ToolError("qtop wrote no export")
+                raise ToolError("collection_failed", "qtop wrote no export")
             state = self._read_file(exports[-1])
         try:
             return state if self.masks is None else dict(anonymize_state(state, self.masks)[0])
         except (ValueError, TypeError, KeyError) as error:
-            raise ToolError("cannot mask the cluster state") from error  # the cause may hold a name
+            raise ToolError("collection_failed", "cannot mask the cluster state") from error  # the cause may hold a name
 
     def _read_saved(self, path: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Read --state FILE with the time it records; an -E export records none, so only the file's own time is known."""
@@ -131,7 +145,7 @@ class StateSource(object):
                 time.strptime(began, UTC_FORMAT)
             return {"collected_at": began}, self._valid(saved["state"])
         except (OSError, EOFError, ZlibError, ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
-            raise ToolError("cannot read the cluster state: %s" % error) from error
+            raise ToolError("unreadable", "cannot read the cluster state: %s" % error) from error
 
     @staticmethod
     def _valid(state: Any) -> Dict[str, Any]:
@@ -142,7 +156,7 @@ class StateSource(object):
             with open(path, encoding="utf-8") as stream:
                 return self._valid(json.load(stream))
         except (OSError, ValueError, TypeError, KeyError) as error:
-            raise ToolError("cannot read the cluster state: %s" % error) from error
+            raise ToolError("unreadable", "cannot read the cluster state: %s" % error) from error
 
 
 # --- views of one state -------------------------------------------------------------------------
@@ -178,7 +192,7 @@ def node_view(node: Mapping[str, Any], backend: Any) -> Dict[str, Any]:
             ("name", node["domainname"]),
             ("state", node.get("state", "")),
             ("tier", node_tier(node, backend)),
-            ("queues", list(node.get("qname") or [])),
+            ("queues", [name for name in node.get("qname") or [] if name is not None]),
             ("cpus", int(node.get("np", 0))),
             ("cpus_allocated", len(node.get("core_job_map", {}))),
             ("accelerators", _accelerators(node.get("gpu_configured") or [])),
@@ -259,7 +273,7 @@ def job_status(state: Mapping[str, Any], backend: Any, arguments: Mapping[str, A
     job_id = arguments["job_id"]
     jobs = [job for job in state["jobs"] if job["id"] == job_id]
     if not jobs:
-        raise ToolError("no job %s in the current cluster state (finished, or never seen by this scheduler query)" % job_id)
+        raise ToolError("not_found", "no job %s in the current cluster state (finished, or never seen by this scheduler query)" % job_id)
     job = jobs[0]
     placements = _placements(state)
     result: Dict[str, Any] = OrderedDict([("job", job), ("placement", placements.get(job_id, []))])
@@ -308,7 +322,7 @@ class AuditSource(object):
         try:
             report = dict(audit.report([self.directory], SACCT=self.sacct, MAX_GAP=arguments.get("max_gap", 600), NAME_USERS=self.name_users))
         except (OSError, ValueError) as error:
-            raise ToolError("cannot audit the recorded states: %s" % error) from error
+            raise ToolError("unreadable", "cannot audit the recorded states: %s" % error) from error
         samples, limit = report["samples"], arguments.get("limit", 100)
         report["samples"] = samples[:limit]
         return {"collected_at": report["to"]}, report["scheduler"], OrderedDict([("report", report), ("samples_total", len(samples)), ("truncated", len(samples) > limit)])
@@ -474,21 +488,21 @@ def tool_definitions(audits: bool = True) -> List[Dict[str, Any]]:
 def check_arguments(name: str, arguments: object) -> Dict[str, Any]:
     """Validate tool arguments against the tool's schema: an allow list of names, types and bounds."""
     if not isinstance(arguments, dict):
-        raise ToolError("arguments must be an object")
+        raise ToolError("invalid_argument", "arguments must be an object")
     properties = TOOLS[name][1]
     unknown = sorted(set(arguments) - set(properties))
     if unknown:
-        raise ToolError("unknown arguments: %s" % ", ".join(unknown))
+        raise ToolError("invalid_argument", "unknown arguments: %s" % ", ".join(unknown))
     missing = [field for field in REQUIRED.get(name, []) if field not in arguments]
     if missing:
-        raise ToolError("missing arguments: %s" % ", ".join(missing))
+        raise ToolError("invalid_argument", "missing arguments: %s" % ", ".join(missing))
     for field, value in arguments.items():
         schema = properties[field]
         if schema["type"] == "integer":
             if type(value) is not int or not schema["minimum"] <= value <= schema["maximum"]:
-                raise ToolError("%s must be an integer from %d to %d" % (field, schema["minimum"], schema["maximum"]))
+                raise ToolError("invalid_argument", "%s must be an integer from %d to %d" % (field, schema["minimum"], schema["maximum"]))
         elif not isinstance(value, str) or not TEXT_PATTERN.fullmatch(value) or ("enum" in schema and value not in schema["enum"]):
-            raise ToolError("%s must be %s" % (field, "one of " + ", ".join(schema["enum"]) if "enum" in schema else "1-256 printable characters"))
+            raise ToolError("invalid_argument", "%s must be %s" % (field, "one of " + ", ".join(schema["enum"]) if "enum" in schema else "1-256 printable characters"))
     return dict(arguments)
 
 
@@ -523,7 +537,7 @@ class Server(object):
         """Return (when collected, scheduler, result) of a tool that reads the current state."""
         when, state = self.source.get()
         if "min_wait" in arguments and when["collected_at"] is None:
-            raise ToolError("min_wait needs the time of collection, which this file does not record")
+            raise ToolError("unreadable", "min_wait needs the time of collection, which this file does not record")
         arguments[NOW] = _seconds(when)
         scheduler = self.source.scheduler(state)
         noted = {key: value for key, value in state.items() if key.endswith("_diagnostics")}
@@ -540,7 +554,7 @@ class Server(object):
             if view is not None:
                 when, scheduler, result = self._view(view, arguments)
             elif self.audits is None:
-                raise ToolError("no recorded states to audit: start the server with --audit-dir")
+                raise ToolError("invalid_argument", "no recorded states to audit: start the server with --audit-dir")
             else:
                 when, scheduler, result = self.audits.answer(arguments)
             collected = _seconds(when)
@@ -548,7 +562,8 @@ class Server(object):
             envelope = [("schema_version", RESULT_VERSION), ("source", OrderedDict([("kind", "scheduler"), ("backend", scheduler)]))] + list(when.items())
             result = OrderedDict(envelope + [("staleness_seconds", age), ("max_age_seconds", self.source.max_age)] + list(result.items()))
         except ToolError as error:
-            return {"content": [{"type": "text", "text": str(error)}], "isError": True}
+            failure = OrderedDict([("kind", error.kind), ("retryable", KINDS[error.kind][1])])
+            return {"content": [{"type": "text", "text": "%s: %s" % (error.kind, error)}], "isError": True, "_meta": {ERROR_KEY: failure}}
         return {"content": [{"type": "text", "text": json.dumps(result, indent=1)}], "structuredContent": result, "isError": False}
 
     def handle(self, line: bytes) -> Optional[Dict[str, Any]]:

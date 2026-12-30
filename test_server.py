@@ -218,7 +218,7 @@ def test_a_masked_name_keeps_its_meaning_when_other_jobs_end(monkeypatch, export
     assert [(job["id"], job["user"]) for job in after] == [(job["id"], job["user"]) for job in before[1:]]
     assert not any(name in json.dumps([before, after]) for name in (ended["id"], "alice", "gpu005"))
     monkeypatch.setattr(mcp, "anonymize_state", lambda *args: {}["alice"])
-    assert tool(server, "list_jobs")["content"][0]["text"] == "cannot mask the cluster state"
+    assert tool(server, "list_jobs")["content"][0]["text"] == "collection_failed: cannot mask the cluster state"
 
 
 @pytest.mark.parametrize(
@@ -242,7 +242,8 @@ def test_a_broken_recorded_state_is_a_tool_error(tmp_path, content):
 def test_failed_collection_is_a_tool_error(monkeypatch):
     monkeypatch.setattr(mcp.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "qtop: squeue: not found\n"))
     result = tool(mcp.Server(mcp.StateSource(["-b", "slurm"])), "cluster_summary")
-    assert result["isError"] is True and result["content"][0]["text"] == "qtop failed: qtop: squeue: not found"
+    assert result["isError"] is True and result["content"][0]["text"] == "collection_failed: qtop failed: qtop: squeue: not found"
+    assert result["_meta"] == {"qtop/error": {"kind": "collection_failed", "retryable": True}} and "structuredContent" not in result
 
 
 def test_stdio_end_to_end_writes_only_protocol_messages_to_stdout(tmp_path):
