@@ -53,6 +53,17 @@ While a job waits, `job_status` says what Slurm's reason means and who can clear
 tightest fit first, and the most that is free on one node. It goes by allocation only: qtop sees no memory,
 limits or reservations of jobs, and those already waiting may come first.
 
+`finished_jobs` (prototype) tells what became of finished Slurm jobs: what ended them, exit status, CPU
+efficiency and peak memory. The server never runs `sacct`. Let a cron job save the output of this command, and name
+the file with `--finished FILE`:
+
+```bash
+TZ=UTC SLURM_TIME_FORMAT=standard sacct --allusers --duplicates --parsable2 --noconvert -S now-7days -E now -o JobID,User,Partition,State,ExitCode,Submit,Start,End,ElapsedRaw,TimelimitRaw,AllocCPUS,TotalCPU,MaxRSS,AllocTRES
+```
+
+It was written from Slurm's documentation and tried on made-up output only: compare its first answers with
+`sacct` yourself.
+
 `list_anomalies` lists what does not fit in the scheduler's own account: unavailable nodes and the jobs
 still on them, resources given out beyond what a node has, one GPU given to two jobs, and jobs on nodes
 that the job list lacks. Some sites oversubscribe on purpose, and an empty list proves no health.

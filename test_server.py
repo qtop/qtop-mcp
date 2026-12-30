@@ -79,7 +79,7 @@ def test_every_result_matches_its_output_schema(tmp_path, sample, backend):
     server = mcp.Server(mcp.StateSource(["-b", backend, "-s", str(SAMPLE.with_name(sample))]))
     schemas = {entry["name"]: entry["outputSchema"] for entry in mcp.tool_definitions()}
     jobs = tool(server, "list_jobs")["jobs"]
-    calls = [(name, {}) for name in schemas if name not in ("job_status", "audit_report")] + [("job_status", {"job_id": job["id"]}) for job in jobs]
+    calls = [(name, {}) for name in schemas if name != "job_status" and name not in mcp.OPTIONS] + [("job_status", {"job_id": job["id"]}) for job in jobs]
     for name, arguments in calls:
         result = tool(server, name, **arguments)
         jsonschema.Draft202012Validator(schemas[name]).validate(result)
@@ -94,7 +94,7 @@ def test_submit_times_and_reasons_are_described_and_counted(tmp_path, export):
     state["nodes"][0].update(reason="bad fan", reason_time=1798000000)
     (tmp_path / "state.json").write_text(json.dumps(state))
     server = mcp.Server(mcp.StateSource(["-b", "slurm"], state_file=str(tmp_path / "state.json")))
-    results = {name: tool(server, name, **({"job_id": state["jobs"][0]["id"]} if name == "job_status" else {})) for name in mcp.TOOLS if name != "audit_report"}
+    results = {name: tool(server, name, **({"job_id": state["jobs"][0]["id"]} if name == "job_status" else {})) for name in mcp.TOOLS if name not in mcp.OPTIONS}
     for name, result in results.items():
         jsonschema.Draft202012Validator(mcp.output_schema(name)).validate(result)
         assert set(result) <= set(mcp.output_schema(name)["properties"]), name

@@ -73,7 +73,7 @@ def test_one_user_sees_own_jobs_in_full_and_the_totals_of_all(folder):
     assert ask("job_status", job_id="other-1")["structuredContent"]["placement"][0]["device_indices"] == [0]
     assert ask("job_status", job_id="1")["_meta"]["qtop/error"]["kind"] == "not_found"
     assert "for the user bob" in server.instructions()
-    everything = [ask(name) for name in qtop_mcp.mcp.TOOLS if name not in ("job_status", "audit_report")]
+    everything = [ask(name) for name in qtop_mcp.mcp.TOOLS if name != "job_status" and name not in qtop_mcp.mcp.OPTIONS]
     assert "alice" not in json.dumps(everything)
 
 
