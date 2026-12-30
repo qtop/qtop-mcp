@@ -10,9 +10,8 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 FIELDS = ("JobID", "User", "Partition", "State", "ExitCode", "Submit", "Start", "End", "ElapsedRaw", "TimelimitRaw", "AllocCPUS", "TotalCPU", "MaxRSS", "AllocTRES")
-COMMAND = (
-    "TZ=UTC SLURM_TIME_FORMAT=standard sacct --allusers --duplicates --parsable2 --noconvert -S now-7days -E now -o " + ",".join(FIELDS)
-)  # a job name or comment may hold the separator "|", so neither is asked for
+# A job name or comment may hold the separator "|", so neither is asked for.
+COMMAND = "TZ=UTC SLURM_TIME_FORMAT=standard sacct --allusers --duplicates --parsable2 --noconvert -S now-7days -E now -o %s" % ",".join(FIELDS)
 OUTCOMES = ("success", "program", "limit", "cancelled", "site")
 STATES: Dict[str, Tuple[str, str]] = {  # the states of a finished job: (what ended it, meaning)
     "COMPLETED": ("success", "It ended normally."),
