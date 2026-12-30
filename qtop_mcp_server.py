@@ -24,6 +24,8 @@ from qtop_py import __version__, audit, metrics
 from qtop_py.core_api import anonymize_state, validate_cluster_state
 from qtop_py.metrics import TIERS, find_backend, node_tier
 
+from qtop_mcp_reasons import ADMIN, CAUSES, TIME, USER, explain
+
 MODERN = "2026-07-28"  # no handshake: each request names its version, and each result its kind
 META = "io.modelcontextprotocol/"
 CACHE = {"ttlMs": 300000, "cacheScope": "private"}  # of the tool list, which is fixed while the server runs
@@ -39,7 +41,8 @@ TEXT_PATTERN = re.compile(r"[^\x00-\x1f\x7f]{1,256}")
 INSTRUCTIONS = (
     "Read-only view of an HPC or Kubernetes cluster, as qtop collects it from the scheduler. "
     "Start with cluster_summary; capabilities says which facts this scheduler gave, so that a missing one is not read as zero; "
-    "list_nodes and list_jobs filter; job_status explains one job; list_anomalies names what does not fit. "
+    "list_nodes and list_jobs filter; job_status explains one job and why it waits; find_capacity tells where a job would fit now; "
+    "list_anomalies names what does not fit. "
     "collected_at says when the scheduler answered; null means unknown, so do not call that data current. "
     "Everything here is the scheduler's own account, not an independent measurement, "
     "except the load of a node, which that node reported itself. Queue positions are the scheduler's listing order, not priorities. "
@@ -351,6 +354,53 @@ def job_status(state: Mapping[str, Any], backend: Any, arguments: Mapping[str, A
                 ("note", "listed_position is the scheduler's listing order among unplaced jobs in this queue, not its priority order"),
             ]
         )
+        meaning = explain(str(job.get("reason", ""))) if getattr(backend, "get_mnemonic", str)().startswith("slurm") else None
+        if meaning:
+            result["waiting"]["explanation"] = meaning
+    return result
+
+
+def _free_accelerators(node: Mapping[str, Any]) -> Dict[str, int]:
+    """Return the whole devices of a node that no job holds, by type; a held device of unknown type may be any of them."""
+    free: Dict[str, int] = OrderedDict()
+    for resource in node.get("gpu_configured") or []:
+        if resource.get("mig_profile") is None:
+            name = resource.get("type") or resource.get("kind", "gpu")
+            free[name] = free.get(name, 0) + resource["count"]
+    for resource in node.get("gpu_used") or []:
+        if resource.get("mig_profile") is None:
+            for name in [resource["type"]] if resource.get("type") in free else list(free):
+                free[name] = max(0, free[name] - resource["count"])
+    return free
+
+
+def find_capacity(state: Mapping[str, Any], backend: Any, arguments: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return the nodes with enough free CPUs and accelerators for one task now, those that leave the least over first."""
+    cpus, devices, model, queue = arguments.get("cpus", 1), arguments.get("accelerators", 0), arguments.get("accelerator_type"), arguments.get("queue")
+    scope = [node for node in state["nodes"] if queue is None or queue in (node.get("qname") or [])]
+    if queue is not None and not scope and queue not in [entry["name"] for entry in state["queues"]]:
+        raise ToolError("not_found", "no queue %s in the current cluster state" % queue)
+    found: List[Tuple[int, int, str, Dict[str, Any]]] = []
+    most_cpus = most_devices = 0
+    for node in scope:
+        if node_tier(node, backend) not in ("free", "partial"):
+            continue
+        spare = max(0, int(node.get("np", 0)) - len(node.get("core_job_map", {})))
+        free = OrderedDict((name, count) for name, count in _free_accelerators(node).items() if count and model in (None, name))
+        most = max(list(free.values()) or [0])  # a job asks for devices of one type
+        most_cpus, most_devices = max(most_cpus, spare), max(most_devices, most)
+        if spare >= cpus and most >= devices:
+            queues = [name for name in node.get("qname") or [] if name is not None]
+            view = OrderedDict([("name", node["domainname"]), ("queues", queues), ("cpus_free", spare), ("accelerators_free", free)])
+            found.append((sum(free.values()), spare, node["domainname"], view))
+    found.sort(key=lambda entry: entry[:3])
+    placed, limit = _placements(state), arguments.get("limit", 100)
+    result: Dict[str, Any] = OrderedDict([("matched", len(found)), ("nodes", [entry[3] for entry in found[:limit]]), ("truncated", len(found) > limit)])
+    result["largest_free_on_one_node"] = OrderedDict([("cpus", most_cpus), ("accelerators", most_devices)])
+    result["waiting_jobs"] = sum(1 for job in state["jobs"] if job["id"] not in placed and queue in (None, job["queue"]))
+    result["note"] = "Free now, by allocation only: memory, limits, reservations and the jobs already waiting are not considered, so a new job may still wait."
+    if devices and not any(node.get("gpu_configured") for node in scope):
+        result["note"] += " No node here reports accelerators, so whether there are any is unknown."
     return result
 
 
@@ -493,6 +543,11 @@ _NODE = _object(
 _JOB = _object(("reason", "submitted_at"), id=_STRING, user=_STRING, state=_STRING, queue=_STRING, nodes=_NAMES, reason=_STRING, submitted_at=_UTC)
 _PLACEMENT = _object(("accelerators", "device_indices"), node=_STRING, cpus=_COUNT, accelerators=_DEVICES, device_indices=_list(_COUNT))
 _FACT = _object(records=_COUNT, with_fact=_COUNT)
+_EXPLANATION = _object(
+    cause={"type": "string", "enum": list(CAUSES)},
+    cleared_by={"type": "string", "enum": [TIME, USER, ADMIN], "description": "What ends the wait: time alone, a change by the job's owner, or an administrator."},
+    meaning=_STRING,
+)
 ENVELOPE = {  # in every result
     "schema_version": {"type": "integer", "const": RESULT_VERSION},
     "source": _object(kind={"type": "string", "const": "scheduler"}, backend={"type": ["string", "null"]}),
@@ -514,7 +569,15 @@ OUTPUTS = {
         ("waiting",),
         job={"type": "object", "description": "The job's record in qtop's cluster state."},
         placement=_list(_PLACEMENT),
-        waiting=_object(listed_position=_COUNT, listed_waiting_in_queue=_COUNT, queue_nodes_with_free_cpus=_COUNT, note=_STRING),
+        waiting=_object(("explanation",), listed_position=_COUNT, listed_waiting_in_queue=_COUNT, queue_nodes_with_free_cpus=_COUNT, note=_STRING, explanation=_EXPLANATION),
+    ),
+    "find_capacity": _object(
+        matched=_COUNT,
+        nodes=_list(_object(name=_STRING, queues=_NAMES, cpus_free=_COUNT, accelerators_free={"type": "object", "additionalProperties": _COUNT})),
+        truncated={"type": "boolean"},
+        largest_free_on_one_node=_counts("cpus", "accelerators"),
+        waiting_jobs=_COUNT,
+        note=_STRING,
     ),
     "list_anomalies": _object(
         ("note",),
@@ -586,6 +649,7 @@ _MIN_WAIT = {
     "description": "Seconds since submission; only jobs without nodes, and only where the scheduler gives submit times.",
 }
 _MAX_GAP = {"type": "integer", "minimum": 1, "maximum": 10**6, "description": "Seconds; samples further apart leave a gap that counts no device-hours (default 600)."}
+_AMOUNT = {"type": "integer", "minimum": 0, "maximum": 10**6, "description": "On one node; by default 1 CPU and no accelerator."}
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 256}
 TOOLS: "OrderedDict[str, Tuple[str, Dict[str, Dict[str, Any]], Optional[View]]]" = OrderedDict(
     [
@@ -612,9 +676,19 @@ TOOLS: "OrderedDict[str, Tuple[str, Dict[str, Dict[str, Any]], Optional[View]]]"
         (
             "job_status",
             (
-                "One job: its record, the nodes, cores and accelerator devices it holds, or, while it waits, its listed position in its queue.",
+                "One job: its record, the nodes, cores and accelerator devices it holds, or, while it waits, its listed position in its queue "
+                "and, for Slurm, what its reason means and who can clear it.",
                 {"job_id": _TEXT},
                 job_status,
+            ),
+        ),
+        (
+            "find_capacity",
+            (
+                "Where one task with this many CPUs and accelerators would fit right now, tightest fit first, and the most that is free on one node. "
+                "What is free, not when a job will start.",
+                {"cpus": _AMOUNT, "accelerators": _AMOUNT, "accelerator_type": _TEXT, "queue": _TEXT, "limit": _LIMIT},
+                find_capacity,
             ),
         ),
         (

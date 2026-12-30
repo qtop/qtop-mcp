@@ -71,7 +71,7 @@ def test_each_kind_of_error_has_its_exit_status(capsys, argv, status):
 
 def test_doctor_tries_every_tool_once_and_stops_asking_a_failing_scheduler(capsys, monkeypatch):
     code, output = run(capsys, "doctor", *DEMO)
-    assert code == 0 and output.startswith("qtop: ") and output.count(" ok, ") == 5
+    assert code == 0 and output.startswith("qtop: ") and output.count(" ok, ") == 6
     asked = []
     monkeypatch.setattr(qtop_mcp.mcp.StateSource, "_collect", lambda self: asked.append(1) or (_ for _ in ()).throw(qtop_mcp.mcp.ToolError("timeout", "too slow")))
     code, output = run(capsys, "doctor", *DEMO)
@@ -143,7 +143,7 @@ def test_min_wait_is_refused_when_the_time_of_collection_is_unknown(capsys, reco
 
 def test_only_documented_functions_of_qtop_are_used():
     tree = ast.parse(open(qtop_mcp.mcp.__file__, encoding="utf-8").read())
-    imports = {(node.module, alias.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module.startswith("qtop") for alias in node.names}
+    imports = {(node.module, alias.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module.startswith("qtop_py") for alias in node.names}
     documented = {"qtop_py": ("__version__", "audit", "metrics"), "qtop_py.core_api": ("anonymize_state", "validate_cluster_state")}
     documented["qtop_py.metrics"] = ("TIERS", "find_backend", "node_tier")
     assert imports == {(module, name) for module, names in documented.items() for name in names}

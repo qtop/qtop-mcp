@@ -58,7 +58,7 @@ def test_initialize_negotiates_the_protocol_version_and_offers_only_tools(server
 def test_tools_are_read_only_with_closed_input_schemas(server):
     tools = call(server, "tools/list")["result"]["tools"]
     assert "audit_report" in [entry["name"] for entry in mcp.tool_definitions()]  # offered only where a directory was given
-    assert [entry["name"] for entry in tools] == ["cluster_summary", "list_nodes", "list_jobs", "job_status", "list_anomalies", "capabilities"]
+    assert [entry["name"] for entry in tools] == ["cluster_summary", "list_nodes", "list_jobs", "job_status", "find_capacity", "list_anomalies", "capabilities"]
     for entry in tools:
         assert entry["annotations"]["readOnlyHint"] is True and entry["inputSchema"]["additionalProperties"] is False
     assert tools[3]["inputSchema"]["required"] == ["job_id"]
