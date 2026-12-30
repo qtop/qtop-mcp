@@ -9,7 +9,7 @@ qtop-mcp serve -- -b slurm -A                          # for an MCP client, name
 qtop-mcp call list_nodes tier=free limit=5 -- -b slurm # one answer, as the client gets it
 qtop-mcp doctor -- -b slurm                            # check qtop, one collection and every tool
 qtop-mcp tools                                         # tools and their schemas
-qtop-mcp config -- -b slurm -A                         # entry for a client's configuration
+qtop-mcp config -- -b slurm -A                         # entry for a client's configuration (--client, --ssh)
 ```
 
 Arguments after `--` go to qtop, 0.9.20261222 or newer; with both in one environment,
@@ -34,7 +34,8 @@ It speaks protocol version 2026-07-28, which has no handshake, and 2025-11-25 to
 
 `--input DIR` answers from the newest `qtop_state_*.json.gz` in a directory and runs no scheduler command.
 `--me`, or `--user NAME`, shows that user's jobs in full; everybody else's become `other-1`, `other-2`, ...
-of the user `(other)`, while totals stay those of the whole cluster.
+of the user `(other)`, while totals stay those of the whole cluster. [SITES.md](SITES.md) shows administrators how to serve agents from
+recorded files, over SSH.
 
 Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
 null if unknown) and where it comes from (`source`). `diagnostics` appears when qtop could not read
