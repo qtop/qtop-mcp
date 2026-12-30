@@ -427,10 +427,11 @@ def capabilities(state: Mapping[str, Any], backend: Any, arguments: Mapping[str,
         ("node_accelerators", nodes, "gpu_configured"),
         ("node_accelerator_jobs", nodes, "gpu_bindings"),
     )
+    counts = [(name, len(records), sum(1 for record in records if record.get(key) not in absent)) for name, records, key in facts]
     return OrderedDict(
         [
             ("qtop_version", __version__),
-            ("facts", OrderedDict((name, OrderedDict([("records", len(records)), ("with_fact", sum(1 for r in records if r.get(key) not in absent))])) for name, records, key in facts)),
+            ("facts", OrderedDict((name, OrderedDict([("records", total), ("with_fact", known)])) for name, total, known in counts)),
             ("observed", ["allocated"]),
             ("not_observed", ["requested", "measured", "consumed", "accounted", "billed"]),
         ]

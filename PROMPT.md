@@ -110,7 +110,8 @@ their own exit statuses, protocol version 2026-07-28 beside the older ones, and 
 1. `complete` is in each result, but null until qtop offers `qtop_py.metrics.complete()`, and for every
    scheduler whose plugin does not count the records it loses; only Slurm's does.
 2. Try it on a live cluster, with its real `sacct` output. Tried so far: archived `pbsnodes` and `qstat`
-   output of 302 PBS/Torque sites from 2012, 57,061 nodes; every tool answers and matches its schema.
+   output of 191 PBS/Torque clusters from 2012 (302 captures, 14,935 nodes counted once); every tool
+   answers and matches its schema.
 3. `load` gives the first evidence from outside the scheduler, for PBS/Torque and SGE. Slurm has it as
    well, but the unit in its JSON has to be confirmed on a live site first.
 
