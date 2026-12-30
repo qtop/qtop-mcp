@@ -2,7 +2,7 @@
 # tests need its samples, which the installed package lacks. To use your own: make test QTOP=/path/to/qtop
 AS_OF ?= 2026-12-30
 OLDEST = .qtop/4af82e441ccf25acac481a9c8df1bc42bf1519df
-NEWEST = .qtop/6a0a9ae3ccba374e7b328843a3de17ed96393dc2
+NEWEST = .qtop/03838b5ec7c3632ee3507f00069811c71e4f16dd
 QTOP ?= $(NEWEST)
 UV = uv run -q --no-project --exclude-newer $(AS_OF)
 PYTEST = $(UV) --with pyyaml --with jsonschema --with pytest
@@ -18,7 +18,7 @@ lint:  ## Mistakes and formatting
 types: | $(QTOP)  ## The modules, without their tests
 	PYTHONPATH=$(abspath $(QTOP)) $(UV) --python 3.12 --with mypy mypy --ignore-missing-imports $(filter-out test_%,$(wildcard *.py))
 
-test: | $(QTOP)  ## Python 3.14 and the newest qtop, 0.9.20261226
+test: | $(QTOP)  ## Python 3.14 and the newest qtop, 0.9.20261227
 	PYTHONPATH=$(abspath $(QTOP)) $(PYTEST) --python 3.14 python -m pytest -q -rs
 
 test-oldest: | $(OLDEST)  ## Python 3.8 and the oldest qtop supported, 0.9.20261222
