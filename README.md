@@ -34,7 +34,8 @@ It speaks protocol version 2026-07-28, which has no handshake, and 2025-11-25 to
 
 Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
 null if unknown) and where it comes from (`source`). `diagnostics` appears when qtop could not read
-or match something, with its counts. `capabilities` counts the records that carry
+or match something, with its counts; `complete` says whether every record was read, or null where qtop cannot tell: before
+0.9.20261227, and for schedulers other than Slurm. `capabilities` counts the records that carry
 submit times, reasons and accelerators, so that "unknown" is not mistaken for "none".
 
 `list_jobs min_wait=3600` lists the jobs that have waited an hour. Jobs and nodes carry the reason

@@ -107,8 +107,9 @@ Done: `outputSchema`, the tools `capabilities`, `audit_report` and `list_anomali
 their own exit statuses, protocol version 2026-07-28 beside the older ones, and `schema_version`,
 `staleness_seconds`, `source` and qtop's own `diagnostics` in each result.
 
-1. In each result: `complete`. Needs qtop first: it leaves its counters out both when every row was read
-   and when the backend counts nothing, so today their absence proves neither.
+1. `complete` is in each result, but null until qtop offers `qtop_py.metrics.complete()`, and for every
+   scheduler whose plugin does not count the records it loses; only Slurm's does.
+2. Try it on a live cluster, with its real `sacct` output.
 
 `benchmark.py` begins SHOULD 4 on made-up accounting: it scores the audit against known faults, and
 names those it cannot see. Real `sacct` output from a site is still missing.

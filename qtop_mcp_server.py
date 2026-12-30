@@ -20,7 +20,7 @@ from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from zlib import error as ZlibError
 
-from qtop_py import __version__, audit
+from qtop_py import __version__, audit, metrics
 from qtop_py.core_api import anonymize_state, validate_cluster_state
 from qtop_py.metrics import TIERS, find_backend, node_tier
 
@@ -479,10 +479,18 @@ _DIAGNOSTICS = {
 }
 
 
+_COMPLETE = {
+    "type": ["boolean", "null"],
+    "description": "Whether qtop read every record the scheduler gave; null if this scheduler's plugin does not count what it loses. "
+    "Not in audit_report, which lists the files it skipped.",
+}
+
+
 def output_schema(name: str) -> Dict[str, Any]:
     """Return the JSON Schema of a tool's structuredContent."""
     own = OUTPUTS[name]
-    return {"type": "object", "properties": dict(ENVELOPE, file_modified_at=_UTC, diagnostics=_DIAGNOSTICS, **own["properties"]), "required": list(ENVELOPE) + own["required"]}
+    shared = dict(ENVELOPE, file_modified_at=_UTC, complete=_COMPLETE, diagnostics=_DIAGNOSTICS)
+    return {"type": "object", "properties": dict(shared, **own["properties"]), "required": list(ENVELOPE) + own["required"]}
 
 
 # --- the tool table -----------------------------------------------------------------------------
@@ -660,7 +668,10 @@ class Server(object):
         arguments[NOW] = _seconds(when)
         scheduler = self.source.scheduler(state)
         noted = {key: value for key, value in state.items() if key.endswith("_diagnostics")}
-        return dict(when, **({"diagnostics": noted} if noted else {})), scheduler, view(state, find_backend(scheduler), arguments)
+        backend = find_backend(scheduler)
+        complete = getattr(metrics, "complete", None)  # a qtop older than 0.9.20261227 cannot tell
+        when = dict(when, complete=complete(state, backend) if complete else None, **({"diagnostics": noted} if noted else {}))
+        return when, scheduler, view(state, backend, arguments)
 
     def call_tool(self, params: Mapping[str, Any]) -> Dict[str, Any]:
         """Answer tools/call; argument and collection problems are isError results."""

@@ -111,6 +111,20 @@ def test_rows_that_qtop_could_not_read_are_reported_with_every_result(tmp_path, 
     assert result["diagnostics"] == {"slurm_diagnostics": {"rejected_squeue_rows": 2}} and "diagnostics" not in tool(server, "cluster_summary")
 
 
+@pytest.mark.skipif(not hasattr(mcp.metrics, "complete"), reason="this qtop cannot tell")
+def test_complete_is_true_only_where_lost_records_would_be_counted(tmp_path, export):
+    state = json.loads(Path(export).read_text())
+    path = tmp_path / "state.json"
+    for backend, counts, expected in (("slurm", {}, True), ("slurm", {"rejected_sinfo_rows": 1}, False), ("pbs", {}, None)):
+        path.write_text(json.dumps(dict(state, slurm_diagnostics=counts) if counts else state))
+        assert tool(mcp.Server(mcp.StateSource(["-b", backend], state_file=str(path))), "list_jobs")["complete"] is expected
+
+
+def test_complete_is_unknown_with_an_older_qtop(server, monkeypatch):
+    monkeypatch.delattr(mcp.metrics, "complete", raising=False)
+    assert tool(server, "cluster_summary")["complete"] is None
+
+
 def test_capabilities_tell_unknown_from_none(server):
     result = tool(server, "capabilities")
     assert result["facts"]["node_accelerators"] == {"records": 18, "with_fact": 18}
