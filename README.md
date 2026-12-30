@@ -34,7 +34,8 @@ It speaks protocol version 2026-07-28, which has no handshake, and 2025-11-25 to
 
 Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
 null if unknown) and where it comes from (`source`). `diagnostics` appears when qtop could not read
-or match something, with its counts. `capabilities` counts the records that carry
+or match something, with its counts; `complete` says whether every record was read, or null where qtop cannot tell: before
+0.9.20261227, and for schedulers other than Slurm. `capabilities` counts the records that carry
 submit times, reasons and accelerators, so that "unknown" is not mistaken for "none".
 
 `list_jobs min_wait=3600` lists the jobs that have waited an hour. Jobs and nodes carry the reason
@@ -57,6 +58,18 @@ Slurm's accounting disagrees. Arguments such as `max_gap=900` go before the opti
 tool argument can name a file. Users appear as `user1`, `user2`, ... unless you add `--audit-users`; job
 IDs, node names and file paths are shown, so `--audit-dir` refuses to run together with `-A`.
 Agreement with `sacct` is no independent proof: both repeat what Slurm's controller said.
+
+## Score the audit
+
+```sh
+qtop -b slurm -E -O && python benchmark.py qtop_json_*.json
+```
+
+`benchmark.py` puts one known fault at a time into recorded Slurm states or into accounting made to agree
+with them, and counts what the audit finds. Over the 14 Slurm samples of qtop it finds all 377 faults it
+could see, without a false alarm, and none of the 135 marked `BLIND`: another GPU model, more CPUs than
+allocated, and whatever the scheduler and its accounting get wrong together. Only telemetry or a
+measurement inside the job can show the last kind.
 
 Tests: `python -m pytest`, with `PYTHONPATH` set to a qtop checkout for those that read its samples.
 `conformance/cases.json` holds requests and answers as plain JSON; `QTOP_MCP_COMMAND` names another
