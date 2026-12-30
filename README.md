@@ -46,6 +46,13 @@ submit times, reasons and accelerators, so that "unknown" is not mistaken for "n
 `list_jobs min_wait=3600` lists the jobs that have waited an hour. Jobs and nodes carry the reason
 and its time where the scheduler gives them; the user guide of qtop says which do.
 
+While a job waits, `job_status` says what Slurm's reason means and who can clear it: `time` alone, its
+`user`, who has to change the job, or an `administrator`.
+
+`find_capacity accelerators=2 accelerator_type=a100 cpus=16` names the nodes where such a task fits now, the
+tightest fit first, and the most that is free on one node. It goes by allocation only: qtop sees no memory,
+limits or reservations of jobs, and those already waiting may come first.
+
 `list_anomalies` lists what does not fit in the scheduler's own account: unavailable nodes and the jobs
 still on them, resources given out beyond what a node has, one GPU given to two jobs, and jobs on nodes
 that the job list lacks. Some sites oversubscribe on purpose, and an empty list proves no health.

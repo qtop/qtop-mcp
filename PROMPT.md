@@ -115,6 +115,15 @@ their own exit statuses, protocol version 2026-07-28 beside the older ones, and 
 3. `load` gives the first evidence from outside the scheduler, for PBS/Torque and SGE. Slurm has it as
    well, but the unit in its JSON has to be confirmed on a live site first.
 
+Other Slurm MCP servers were read in December 2026, by their READMEs. Most submit and cancel jobs, which
+this one MUST NOT. Of the questions they answer without changing anything, these are still open here:
+
+4. What happened to a finished job: state, exit code, peak memory and efficiency, from `sacct`.
+5. When a waiting job is expected to start (`squeue --start`), and the limits and reservations that apply.
+6. Fair-share (`sshare`).
+
+Each needs a query that qtop does not make yet, and real output to test it with.
+
 `benchmark.py` begins SHOULD 4 on made-up accounting: it scores the audit against known faults, and
 names those it cannot see. Real `sacct` output from a site is still missing.
 
