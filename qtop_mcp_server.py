@@ -99,6 +99,7 @@ class StateSource(object):
         self.state_file = state_file
         self.max_age = max_age
         self.timeout = timeout
+        self.recorded: Optional[str] = None  # the scheduler a recorded state names
         self._cached: Optional[Tuple[float, Dict[str, Any], Dict[str, Any]]] = None
 
     def scheduler(self, state: Mapping[str, Any]) -> Optional[str]:
@@ -108,6 +109,8 @@ class StateSource(object):
                 return self.qtop_args[index + 1]
             if arg.startswith(("--batch-system=", "--batchSystem=")):
                 return arg.split("=", 1)[1]
+        if self.recorded:
+            return self.recorded
         source = state.get("source")
         return str(source["backend"]) if isinstance(source, dict) and source.get("backend") else None
 
@@ -115,9 +118,28 @@ class StateSource(object):
         """Return (when the state was collected, validated state)."""
         now = time.time()
         if self._cached is None or now - self._cached[0] >= self.max_age:
-            when, state = self._read_saved(self.state_file) if self.state_file else ({"collected_at": _utc_text(now)}, self._collect())
-            self._cached = (now, when, state)
+            when, state = self._read_saved(self._newest(self.state_file)) if self.state_file else ({"collected_at": _utc_text(now)}, self._collect())
+            self._cached = (now, when, self._masked(state))
         return self._cached[1:]
+
+    @staticmethod
+    def _newest(path: str) -> str:
+        """Return path, or the state recorded last if it is a directory; qtop renames each one into place, so none is half written."""
+        if not os.path.isdir(path):
+            return path
+        recorded = glob.glob(os.path.join(glob.escape(path), "qtop_state_*.json.gz"))
+        if not recorded:
+            raise ToolError("unreadable", "no recorded state in the directory of --input; record some with qtop --record")
+        try:
+            return max(recorded, key=lambda name: (os.path.getmtime(name), name))
+        except OSError as error:  # deleted since: qtop removes old ones
+            raise ToolError("collection_failed", "a recorded state went away: %s" % error) from error
+
+    def _masked(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return state if self.masks is None else dict(anonymize_state(state, self.masks)[0])
+        except (ValueError, TypeError, KeyError) as error:
+            raise ToolError("collection_failed", "cannot mask the cluster state") from error  # the cause may hold a name
 
     def _collect(self) -> Dict[str, Any]:
         with tempfile.TemporaryDirectory(prefix="qtop-mcp-") as savepath:
@@ -134,11 +156,7 @@ class StateSource(object):
             exports = sorted(glob.glob(os.path.join(savepath, "qtop_json_*.json")))
             if not exports:
                 raise ToolError("collection_failed", "qtop wrote no export")
-            state = self._read_file(exports[-1])
-        try:
-            return state if self.masks is None else dict(anonymize_state(state, self.masks)[0])
-        except (ValueError, TypeError, KeyError) as error:
-            raise ToolError("collection_failed", "cannot mask the cluster state") from error  # the cause may hold a name
+            return self._read_file(exports[-1])
 
     def _read_saved(self, path: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Read --state FILE with the time it records; an -E export records none, so only the file's own time is known."""
@@ -150,7 +168,9 @@ class StateSource(object):
             began = saved.get("observed_utc", [None])[0]  # absent if the state came from saved traces
             if began is not None:
                 time.strptime(began, UTC_FORMAT)
-            return {"collected_at": began}, self._valid(saved["state"])
+            state = self._valid(saved["state"])
+            self.recorded = str(saved["scheduler"]) if saved.get("scheduler") else None
+            return {"collected_at": began}, state
         except (OSError, EOFError, ZlibError, ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
             raise ToolError("unreadable", "cannot read the cluster state: %s" % error) from error
 

@@ -19,7 +19,7 @@ def _parser() -> argparse.ArgumentParser:
     verbs = parser.add_subparsers(dest="verb", metavar="COMMAND")
     verbs.required = True
     collection = argparse.ArgumentParser(add_help=False)
-    collection.add_argument("--input", metavar="FILE", help="read this qtop -E export or recorded state instead of running qtop")
+    collection.add_argument("--input", metavar="PATH", help="never run a scheduler command: read this qtop -E export, recorded state, or the newest one in this directory")
     collection.add_argument("--cache-ttl", type=float, default=30.0, metavar="SECS", help="reuse a collected state this long (default 30)")
     collection.add_argument("--timeout", type=float, default=120.0, metavar="SECS", help="time limit of one qtop run (default 120)")
     collection.add_argument("--audit-dir", metavar="DIR", help="offer audit_report over the states qtop -w or --record saved in DIR")
@@ -81,8 +81,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.verb == "config":
         print(json.dumps({"mcpServers": {"qtop": {"command": "qtop-mcp", "args": ["serve", "--"] + qtop_args}}}, indent=1))
         return 0
-    if args.input and qtop_args:
-        parser.error("--input and qtop arguments are exclusive")
+    if args.input and not re.fullmatch(r"(?:(?:-A|--anonymize|-b \S+|--batch-system[ =]\S+)(?: |$))*", " ".join(qtop_args)):
+        parser.error("with --input, only -A and -b SCHEDULER can follow --: nothing is collected")
     if (args.sacct or args.audit_users) and not args.audit_dir:
         parser.error("--sacct and --audit-users need --audit-dir")
     source = mcp.StateSource(qtop_args, args.input, args.cache_ttl, args.timeout)

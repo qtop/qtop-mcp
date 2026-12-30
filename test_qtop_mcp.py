@@ -40,7 +40,7 @@ def test_call_prints_the_same_result_as_the_server(capsys, monkeypatch):
     assert set(json.loads(out.buffer.getvalue())["result"]) == set(json.loads(output))
 
 
-@pytest.mark.parametrize("argv", (["call", "nope"], ["call", "list_nodes", "tier"], ["call", "list_nodes", "limit=many"], ["serve", "--input", "x"] + DEMO, []))
+@pytest.mark.parametrize("argv", (["call", "nope"], ["call", "list_nodes", "tier"], ["call", "list_nodes", "limit=many"], ["serve", "--input", "x", "--", "-b", "slurm", "-w"], []))
 def test_wrong_usage_exits_with_2(argv, capsys):
     try:
         code = qtop_mcp.main(argv)
