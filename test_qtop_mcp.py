@@ -40,7 +40,7 @@ def test_call_prints_the_same_result_as_the_server(capsys, monkeypatch):
     assert set(json.loads(out.buffer.getvalue())["result"]) == set(json.loads(output))
 
 
-@pytest.mark.parametrize("argv", (["call", "nope"], ["call", "list_nodes", "tier"], ["call", "list_nodes", "limit=many"], ["serve", "--input", "x"] + DEMO, []))
+@pytest.mark.parametrize("argv", (["call", "nope"], ["call", "list_nodes", "tier"], ["call", "list_nodes", "limit=many"], ["serve", "--input", "x", "--", "-b", "slurm", "-w"], []))
 def test_wrong_usage_exits_with_2(argv, capsys):
     try:
         code = qtop_mcp.main(argv)
@@ -80,7 +80,27 @@ def test_doctor_tries_every_tool_once_and_stops_asking_a_failing_scheduler(capsy
 
 def test_config_starts_the_server_with_the_given_qtop_arguments(capsys):
     _, output = run(capsys, "config", "--", "-b", "slurm", "-A")
-    assert json.loads(output)["mcpServers"]["qtop"] == {"command": "qtop-mcp", "args": ["serve", "--", "-b", "slurm", "-A"]}
+    assert json.loads(output)["mcpServers"]["qtop"] == {"type": "stdio", "command": "qtop-mcp", "args": ["serve", "--", "-b", "slurm", "-A"]}
+
+
+def test_config_keeps_every_option_and_makes_paths_absolute(capsys, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    options = ["--input", "states", "--cache-ttl", "60", "--timeout", "5", "--me"]
+    _, output = run(capsys, "config", *options)
+    absolute = str(tmp_path / "states")
+    assert json.loads(output)["mcpServers"]["qtop"]["args"] == ["serve", "--input", absolute, *options[2:]]
+    _, output = run(capsys, "config", "--audit-dir", "a", "--sacct", "b", "--audit-users")
+    assert json.loads(output)["mcpServers"]["qtop"]["args"] == ["serve", "--audit-dir", str(tmp_path / "a"), "--sacct", str(tmp_path / "b"), "--audit-users"]
+
+
+def test_config_speaks_each_clients_format_and_quotes_for_ssh(capsys):
+    _, output = run(capsys, "config", "--client", "codex", "--user", 'a "b"')
+    assert output == '[mcp_servers.qtop]\ncommand = "qtop-mcp"\nargs = ["serve", "--user", "a \\"b\\""]\n'
+    _, output = run(capsys, "config", "--client", "opencode", "--ssh", "login", "--input", "a b; id", "--me")
+    entry = json.loads(output)["mcp"]["servers"]["qtop"]
+    assert entry["type"] == "local" and entry["command"] == ["ssh", "-T", "-o", "BatchMode=yes", "login", "qtop-mcp serve --input 'a b; id' --me"]
+    with pytest.raises(SystemExit):
+        run(capsys, "config", "--ssh", "-oProxyCommand=id")
 
 
 JOBS = [

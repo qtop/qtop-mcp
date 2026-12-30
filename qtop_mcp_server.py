@@ -62,6 +62,8 @@ KINDS = {  # of tool errors: (exit status of the command line, whether the same 
     "unreadable": (6, False),  # a saved state or report that does not support the answer
 }
 
+ONE_USER = " This server is for the user %s: list_jobs shows their jobs unless you ask for another user, and everybody else's jobs are other-1, other-2, ... of the user %s."
+
 
 class ToolError(Exception):
     """A tool call qtop cannot answer: reported to the model as an isError result of one of KINDS, not a protocol error."""
@@ -86,19 +88,49 @@ def _bounded(data: bytes) -> bytes:
     return data
 
 
+# --- one user's view ---------------------------------------------------------------------------
+
+
+class OneUser(object):
+    """Hides who runs the other jobs: they become other-1, other-2, ... of the user (other), the same ones as long as the server runs."""
+
+    OTHER = "(other)"
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self._hidden: Dict[str, str] = {}
+
+    def view(self, state: Mapping[str, Any]) -> Dict[str, Any]:
+        """Return the state with only this user's jobs in full; the others keep their state, queue and submit time, so that totals stay right."""
+        mine = {job["id"] for job in state["jobs"] if job["user"] == self.name}
+
+        def shown(job_id: str) -> str:
+            return job_id if job_id in mine else self._hidden.setdefault(job_id, "other-%d" % (len(self._hidden) + 1))
+
+        kept = ("state", "queue", "submit_time", "accounting_state")
+        jobs = [job if job["id"] in mine else dict({key: job[key] for key in kept if key in job}, id=shown(job["id"]), user=self.OTHER) for job in state["jobs"]]
+        nodes = [dict(node, core_job_map={core: shown(job_id) for core, job_id in node.get("core_job_map", {}).items()}) for node in state["nodes"]]
+        for node in nodes:
+            if node.get("gpu_bindings"):
+                node["gpu_bindings"] = [dict(binding, job_id=shown(binding["job_id"])) for binding in node["gpu_bindings"]]
+        return dict(state, jobs=jobs, nodes=nodes)
+
+
 # --- the cluster state --------------------------------------------------------------------------
 
 
 class StateSource(object):
     """The latest cluster state: from a fixed export, or by running qtop -E, cached for max_age seconds."""
 
-    def __init__(self, qtop_args: Sequence[str] = (), state_file: Optional[str] = None, max_age: float = 30.0, timeout: float = 120.0) -> None:
+    def __init__(self, qtop_args: Sequence[str] = (), state_file: Optional[str] = None, max_age: float = 30.0, timeout: float = 120.0, user: Optional[str] = None) -> None:
         # -A is applied here, not by each qtop run, whose placeholders start over: a job would change its masked ID when another one ends.
         self.qtop_args = [arg for arg in qtop_args if arg not in ("-A", "--anonymize")]
         self.masks: Optional[Dict[str, Dict[str, str]]] = {} if len(self.qtop_args) < len(qtop_args) else None
         self.state_file = state_file
         self.max_age = max_age
         self.timeout = timeout
+        self.one_user = OneUser(user) if user else None
+        self.recorded: Optional[str] = None  # the scheduler a recorded state names
         self._cached: Optional[Tuple[float, Dict[str, Any], Dict[str, Any]]] = None
 
     def scheduler(self, state: Mapping[str, Any]) -> Optional[str]:
@@ -108,6 +140,8 @@ class StateSource(object):
                 return self.qtop_args[index + 1]
             if arg.startswith(("--batch-system=", "--batchSystem=")):
                 return arg.split("=", 1)[1]
+        if self.recorded:
+            return self.recorded
         source = state.get("source")
         return str(source["backend"]) if isinstance(source, dict) and source.get("backend") else None
 
@@ -115,9 +149,28 @@ class StateSource(object):
         """Return (when the state was collected, validated state)."""
         now = time.time()
         if self._cached is None or now - self._cached[0] >= self.max_age:
-            when, state = self._read_saved(self.state_file) if self.state_file else ({"collected_at": _utc_text(now)}, self._collect())
-            self._cached = (now, when, state)
+            when, state = self._read_saved(self._newest(self.state_file)) if self.state_file else ({"collected_at": _utc_text(now)}, self._collect())
+            self._cached = (now, when, self.one_user.view(state) if self.one_user else self._masked(state))
         return self._cached[1:]
+
+    @staticmethod
+    def _newest(path: str) -> str:
+        """Return path, or the state recorded last if it is a directory; qtop renames each one into place, so none is half written."""
+        if not os.path.isdir(path):
+            return path
+        recorded = glob.glob(os.path.join(glob.escape(path), "qtop_state_*.json.gz"))
+        if not recorded:
+            raise ToolError("unreadable", "no recorded state in the directory of --input; record some with qtop --record")
+        try:
+            return max(recorded, key=lambda name: (os.path.getmtime(name), name))
+        except OSError as error:  # deleted since: qtop removes old ones
+            raise ToolError("collection_failed", "a recorded state went away: %s" % error) from error
+
+    def _masked(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return state if self.masks is None else dict(anonymize_state(state, self.masks)[0])
+        except (ValueError, TypeError, KeyError) as error:
+            raise ToolError("collection_failed", "cannot mask the cluster state") from error  # the cause may hold a name
 
     def _collect(self) -> Dict[str, Any]:
         with tempfile.TemporaryDirectory(prefix="qtop-mcp-") as savepath:
@@ -134,11 +187,7 @@ class StateSource(object):
             exports = sorted(glob.glob(os.path.join(savepath, "qtop_json_*.json")))
             if not exports:
                 raise ToolError("collection_failed", "qtop wrote no export")
-            state = self._read_file(exports[-1])
-        try:
-            return state if self.masks is None else dict(anonymize_state(state, self.masks)[0])
-        except (ValueError, TypeError, KeyError) as error:
-            raise ToolError("collection_failed", "cannot mask the cluster state") from error  # the cause may hold a name
+            return self._read_file(exports[-1])
 
     def _read_saved(self, path: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Read --state FILE with the time it records; an -E export records none, so only the file's own time is known."""
@@ -150,7 +199,9 @@ class StateSource(object):
             began = saved.get("observed_utc", [None])[0]  # absent if the state came from saved traces
             if began is not None:
                 time.strptime(began, UTC_FORMAT)
-            return {"collected_at": began}, self._valid(saved["state"])
+            state = self._valid(saved["state"])
+            self.recorded = str(saved["scheduler"]) if saved.get("scheduler") else None
+            return {"collected_at": began}, state
         except (OSError, EOFError, ZlibError, ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
             raise ToolError("unreadable", "cannot read the cluster state: %s" % error) from error
 
@@ -640,7 +691,7 @@ class Server(object):
             "tools/call": self.call_tool,
         }
         self.modern: Dict[str, Callable[[Mapping[str, Any]], Dict[str, Any]]] = {
-            "server/discover": lambda params: dict(CACHE, supportedVersions=[MODERN], capabilities={"tools": {}}, instructions=INSTRUCTIONS),
+            "server/discover": lambda params: dict(CACHE, supportedVersions=[MODERN], capabilities={"tools": {}}, instructions=self.instructions()),
             "tools/list": lambda params: dict(self.list_tools(params), **CACHE),
             "tools/call": self.call_tool,
         }
@@ -649,15 +700,19 @@ class Server(object):
         """Answer tools/list, always in the same order and on one page."""
         return {"tools": tool_definitions(self.audits is not None)}
 
-    @staticmethod
-    def initialize(params: Mapping[str, Any]) -> Dict[str, Any]:
+    def instructions(self) -> str:
+        """Return what a client tells its model about this server."""
+        one_user = self.source.one_user
+        return INSTRUCTIONS + (ONE_USER % (one_user.name, OneUser.OTHER) if one_user else "")
+
+    def initialize(self, params: Mapping[str, Any]) -> Dict[str, Any]:
         """Answer initialize: the client's protocol version if supported, else the newest."""
         requested = params.get("protocolVersion")
         return {
             "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": SERVER_INFO,
-            "instructions": INSTRUCTIONS,
+            "instructions": self.instructions(),
         }
 
     def _view(self, view: View, arguments: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str], Dict[str, Any]]:
@@ -665,6 +720,8 @@ class Server(object):
         when, state = self.source.get()
         if "min_wait" in arguments and when["collected_at"] is None:
             raise ToolError("unreadable", "min_wait needs the time of collection, which this file does not record")
+        if self.source.one_user and view is list_jobs:
+            arguments.setdefault("user", self.source.one_user.name)
         arguments[NOW] = _seconds(when)
         scheduler = self.source.scheduler(state)
         noted = {key: value for key, value in state.items() if key.endswith("_diagnostics")}

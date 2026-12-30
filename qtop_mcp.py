@@ -1,17 +1,22 @@
 """qtop-mcp: serve, list and call qtop's read-only MCP tools, also as "qtop mcp"."""
 
 import argparse
+import getpass
 import json
 import logging
+import os
 import re
+import shlex
 import subprocess  # argv list of this interpreter running qtop, never a shell
 import sys
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import qtop_mcp_server as mcp
 
 EXIT_USAGE = 2
+CACHE_TTL, TIMEOUT = 30.0, 120.0  # seconds
+ME = ""  # --me; the name is looked up where the server runs
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -19,9 +24,12 @@ def _parser() -> argparse.ArgumentParser:
     verbs = parser.add_subparsers(dest="verb", metavar="COMMAND")
     verbs.required = True
     collection = argparse.ArgumentParser(add_help=False)
-    collection.add_argument("--input", metavar="FILE", help="read this qtop -E export or recorded state instead of running qtop")
-    collection.add_argument("--cache-ttl", type=float, default=30.0, metavar="SECS", help="reuse a collected state this long (default 30)")
-    collection.add_argument("--timeout", type=float, default=120.0, metavar="SECS", help="time limit of one qtop run (default 120)")
+    collection.add_argument("--input", metavar="PATH", help="never run a scheduler command: read this qtop -E export, recorded state, or the newest one in this directory")
+    collection.add_argument("--cache-ttl", type=float, default=CACHE_TTL, metavar="SECS", help="reuse a collected state this long (default 30)")
+    collection.add_argument("--timeout", type=float, default=TIMEOUT, metavar="SECS", help="time limit of one qtop run (default 120)")
+    one_user = collection.add_mutually_exclusive_group()
+    one_user.add_argument("--user", metavar="NAME", help="show only this user's jobs in full; hide the names and job IDs of all others")
+    one_user.add_argument("--me", action="store_const", dest="user", const=ME, help="the same for the account that runs the server")
     collection.add_argument("--audit-dir", metavar="DIR", help="offer audit_report over the states qtop -w or --record saved in DIR")
     collection.add_argument("--sacct", metavar="FILE", help="let audit_report compare them with this saved sacct output")
     collection.add_argument("--audit-users", action="store_true", help="let audit_report name the users (default: user1, user2, ...)")
@@ -31,8 +39,34 @@ def _parser() -> argparse.ArgumentParser:
     call.add_argument("tool", choices=sorted(mcp.TOOLS))
     call.add_argument("arguments", nargs="*", metavar="NAME=VALUE")
     verbs.add_parser("doctor", parents=[collection], help="check qtop, one collection and every tool, with their times")
-    verbs.add_parser("config", help="print the mcpServers entry for an MCP client")
+    config = verbs.add_parser("config", parents=[collection], help="print the entry for an MCP client that starts serve with the same options")
+    config.add_argument("--client", choices=sorted(CLIENTS), default="json", help="codex, opencode, or json for the others (default)")
+    config.add_argument("--ssh", metavar="HOST", help="let the client reach the server on HOST through ssh; paths and --me then mean those of HOST")
     return parser
+
+
+def _codex(command: List[str]) -> str:
+    return "[mcp_servers.qtop]\ncommand = %s\nargs = %s" % (json.dumps(command[0]), json.dumps(command[1:]))  # a TOML string is written as in JSON
+
+
+CLIENTS: Dict[str, Callable[[List[str]], str]] = {
+    "codex": _codex,  # ~/.codex/config.toml
+    "json": lambda command: json.dumps({"mcpServers": {"qtop": {"type": "stdio", "command": command[0], "args": command[1:]}}}, indent=1),
+    "opencode": lambda command: json.dumps({"mcp": {"servers": {"qtop": {"type": "local", "command": command}}}}, indent=1),
+}
+
+
+def _server_command(args: argparse.Namespace, qtop_args: Sequence[str]) -> List[str]:
+    """Return the command that starts serve with the options given to config; a client starts it from anywhere, so paths are absolute."""
+    command = ["qtop-mcp", "serve"]
+    for name, path in (("--input", args.input), ("--audit-dir", args.audit_dir), ("--sacct", args.sacct)):
+        command += [name, path if args.ssh else os.path.abspath(path)] if path else []
+    for name, value, default in (("--cache-ttl", args.cache_ttl, CACHE_TTL), ("--timeout", args.timeout, TIMEOUT)):
+        command += [name, "%g" % value] if value != default else []
+    command += ["--audit-users"] if args.audit_users else []
+    command += [] if args.user is None else ["--me"] if args.user == ME else ["--user", args.user]
+    command += ["--"] + list(qtop_args) if qtop_args else []
+    return ["ssh", "-T", "-o", "BatchMode=yes", args.ssh, " ".join(shlex.quote(part) for part in command)] if args.ssh else command
 
 
 def _arguments(tool: str, pairs: Sequence[str]) -> Dict[str, Any]:
@@ -78,16 +112,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.verb == "tools":
         print(json.dumps(mcp.tool_definitions(), indent=1))
         return 0
-    if args.verb == "config":
-        print(json.dumps({"mcpServers": {"qtop": {"command": "qtop-mcp", "args": ["serve", "--"] + qtop_args}}}, indent=1))
-        return 0
-    if args.input and qtop_args:
-        parser.error("--input and qtop arguments are exclusive")
+    if args.input and not re.fullmatch(r"(?:(?:-A|--anonymize|-b \S+|--batch-system[ =]\S+)(?: |$))*", " ".join(qtop_args)):
+        parser.error("with --input, only -A and -b SCHEDULER can follow --: nothing is collected")
     if (args.sacct or args.audit_users) and not args.audit_dir:
         parser.error("--sacct and --audit-users need --audit-dir")
-    source = mcp.StateSource(qtop_args, args.input, args.cache_ttl, args.timeout)
-    if args.audit_dir and any(re.match(r"-[A-Za-z]*A|--an", arg) for arg in qtop_args):  # also -GA and --anon
-        parser.error("--audit-dir would show the names that -A masks; use one of them")
+    masked = any(re.match(r"-[A-Za-z]*A|--an", arg) for arg in qtop_args)  # also -GA and --anon
+    if (args.user is not None) + masked + bool(args.audit_dir) > 1:
+        parser.error("use one of -A, --user (or --me) and --audit-dir: each shows names that another one hides")
+    if args.verb == "config":
+        if args.ssh and args.ssh.startswith("-"):
+            parser.error("--ssh needs a host, not an option of ssh")
+        print(CLIENTS[args.client](_server_command(args, qtop_args)))
+        return 0
+    user = getpass.getuser() if args.user == ME else args.user
+    source = mcp.StateSource(qtop_args, args.input, args.cache_ttl, args.timeout, user)
     server = mcp.Server(source, mcp.AuditSource(args.audit_dir, args.sacct, args.audit_users) if args.audit_dir else None)
     if args.verb == "serve":
         server.serve(sys.stdin.buffer, sys.stdout.buffer)
