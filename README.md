@@ -50,6 +50,11 @@ and its time where the scheduler gives them; the user guide of qtop says which d
 still on them, resources given out beyond what a node has, one GPU given to two jobs, and jobs on nodes
 that the job list lacks. Some sites oversubscribe on purpose, and an empty list proves no health.
 
+PBS/Torque and SGE nodes also report their own load, a second opinion that the scheduler does not make up
+(needs a qtop newer than `0.9.20261226`). `list_anomalies` then finds CPUs that jobs hold idle
+(`idle_allocation`: load below a tenth of them) and nodes busy without any job (`load_without_jobs`: load
+of 2 or more). A job that just began or waits for its input looks idle too, so ask before acting.
+
 ## Audit recorded states
 
 ```sh
