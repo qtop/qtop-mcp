@@ -103,14 +103,15 @@ Until phase 3 works on real data, do not call qtop an assurance layer in its doc
 
 ### Next in phase 2
 
-Done: `outputSchema`, the tools `capabilities` and `audit_report`, and `schema_version`,
+Done: `outputSchema`, the tools `capabilities`, `audit_report` and `list_anomalies`, `doctor`, error kinds with
+their own exit statuses, protocol version 2026-07-28 beside the older ones, and `schema_version`,
 `staleness_seconds`, `source` and qtop's own `diagnostics` in each result.
 
 1. In each result: `complete`. Needs qtop first: it leaves its counters out both when every row was read
    and when the backend counts nothing, so today their absence proves neither.
-2. A tool `list_anomalies`, and a `doctor` command.
-3. Error kinds, with their own exit statuses.
-4. Add protocol version 2026-07-28, which has no `initialize` handshake.
+
+`conformance/cases.json` holds what any implementation must answer, as JSON. A port to another language
+MUST pass it: `QTOP_MCP_COMMAND="./my-port" python -m pytest test_conformance.py`.
 
 This repository uses SHA-256 object names and qtop/qtop uses SHA-1, so Git cannot merge or fetch
 between them: copy files, and name the qtop commit they came from in the commit message.

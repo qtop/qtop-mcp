@@ -58,7 +58,7 @@ def test_initialize_negotiates_the_protocol_version_and_offers_only_tools(server
 def test_tools_are_read_only_with_closed_input_schemas(server):
     tools = call(server, "tools/list")["result"]["tools"]
     assert "audit_report" in [entry["name"] for entry in mcp.tool_definitions()]  # offered only where a directory was given
-    assert [entry["name"] for entry in tools] == ["cluster_summary", "list_nodes", "list_jobs", "job_status", "capabilities"]
+    assert [entry["name"] for entry in tools] == ["cluster_summary", "list_nodes", "list_jobs", "job_status", "list_anomalies", "capabilities"]
     for entry in tools:
         assert entry["annotations"]["readOnlyHint"] is True and entry["inputSchema"]["additionalProperties"] is False
     assert tools[3]["inputSchema"]["required"] == ["job_id"]
@@ -155,6 +155,45 @@ def test_arguments_outside_the_schema_are_tool_errors(server, arguments, message
     assert tool(server, "list_nodes", tier="busy")["isError"] is True
 
 
+GPU = {"type": None, "mig_profile": None, "parent_gpu_uuid": None, "device_indices": None}
+
+
+def _node(name, jobs, **fields):
+    return dict({"domainname": name, "np": 2, "state": "b", "qname": ["q"], "core_job_map": dict(enumerate(jobs))}, **fields)
+
+
+def test_anomalies_name_what_does_not_fit_and_nothing_else(tmp_path):
+    jsonschema = pytest.importorskip("jsonschema")
+    held = [dict(GPU, count=1, device_indices=[0], job_id=job) for job in ("1", "2")]
+    mig = [dict(GPU, count=1, mig_profile="1g.5gb", device_indices=[0], job_id=job) for job in ("1", "2")]
+    nodes = [
+        _node("fine", ["1", "2"], gpu_configured=[dict(GPU, count=2)], gpu_used=[dict(GPU, count=2)], gpu_bindings=[held[0], dict(held[1], device_indices=[1])]),
+        _node("mig", ["1", "2"], gpu_bindings=mig),
+        _node("off", [], state="d", reason="bad fan", qname=["q", None]),
+        _node("lost", ["2"], state="d"),
+        _node("over", ["1"], gpu_configured=[dict(GPU, count=2)], gpu_used=[dict(GPU, count=3)]),
+        _node("twice", ["1", "2"], gpu_bindings=held),
+        _node("ghost", ["1", "9"]),
+    ]
+    state = {"jobs": [{"id": job, "user": "u", "state": "R", "queue": "q"} for job in ("1", "2")], "queues": [], "nodes": nodes}
+    for node in nodes:
+        node["core_job_map"] = {str(core): job for core, job in node["core_job_map"].items()}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    server = mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json")))
+    result = tool(server, "list_anomalies")
+    jsonschema.Draft202012Validator(mcp.output_schema("list_anomalies")).validate(result)
+    assert [(found["kind"], found["node"], found["jobs"]) for found in result["anomalies"]] == [
+        ("unavailable_node", "off", []),
+        ("jobs_on_unavailable_node", "lost", ["2"]),
+        ("overcommitted", "over", ["1"]),
+        ("device_held_twice", "twice", ["1", "2"]),
+        ("unlisted_jobs", "ghost", ["9"]),
+    ]
+    assert tool(server, "list_nodes", tier="unavailable")["nodes"][0]["queues"] == ["q"]  # a null queue name is left out
+    assert result["anomalies"][0]["reason"] == "bad fan" and result["anomalies"][2]["resources"] == {"gpu": {"configured": 2, "allocated": 3}}
+    assert set(result["counts"].values()) == {1} and tool(server, "list_anomalies", kind="overcommitted")["matched"] == 1
+
+
 def test_protocol_errors_and_notifications(server):
     assert call(server, "tools/call", {"name": "shell"})["error"]["code"] == -32602
     assert call(server, "resources/list")["error"]["code"] == -32601
@@ -163,6 +202,49 @@ def test_protocol_errors_and_notifications(server):
     assert server.handle(b'[{"jsonrpc":"2.0","id":1,"method":"ping"}]')["error"]["code"] == -32600
     assert server.handle(b'{"jsonrpc":"2.0","method":"notifications/initialized"}') is None
     assert server.handle(b'{"jsonrpc":"2.0","id":7,"result":{}}') is None
+
+
+META = "io.modelcontextprotocol/"
+
+
+def modern(server, method, version=mcp.MODERN, **params):
+    return call(server, method, dict(params, _meta={META + "protocolVersion": version, META + "clientCapabilities": {}}))
+
+
+def test_the_modern_protocol_needs_no_handshake(server):
+    found = modern(server, "server/discover")["result"]
+    assert found["supportedVersions"] == [mcp.MODERN] and found["capabilities"] == {"tools": {}} and found["instructions"] == mcp.INSTRUCTIONS
+    listed = modern(server, "tools/list")["result"]
+    assert listed["tools"] == call(server, "tools/list")["result"]["tools"]
+    assert all(result["ttlMs"] > 0 and result["cacheScope"] == "private" for result in (found, listed))
+    answers = [modern(server, "tools/call", name="job_status", arguments={"job_id": job}) for job in ("481318", "999")]
+    assert answers[0]["result"]["structuredContent"]["job"]["user"] == "alice"
+    assert answers[1]["result"]["_meta"]["qtop/error"]["kind"] == "not_found"  # beside the server's own entry
+    for result in (found, listed, *(answer["result"] for answer in answers)):
+        assert result["resultType"] == "complete" and result["_meta"][META + "serverInfo"]["name"] == "qtop"
+
+
+def test_each_era_refuses_what_belongs_to_the_other(server):
+    assert modern(server, "server/discover", "2027-01-01")["error"] == {
+        "code": -32022,
+        "message": "Unsupported protocol version",
+        "data": {"supported": [mcp.MODERN], "requested": "2027-01-01"},
+    }
+    assert [modern(server, method)["error"]["code"] for method in ("ping", "initialize")] == [-32601, -32601]
+    assert call(server, "server/discover")["error"]["code"] == -32602
+    assert call(server, "tools/list", {"_meta": {META + "protocolVersion": mcp.MODERN}})["error"]["code"] == -32602
+    older = call(server, "tools/list", {"_meta": {"progressToken": 1}})["result"]
+    assert set(older) == {"tools"}
+
+
+@pytest.mark.parametrize("name", (["list_nodes"], {"a": 1}, None, 7))
+def test_a_tool_name_that_is_not_text_is_refused(server, name):
+    assert call(server, "tools/call", {"name": name})["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize("line", (b"[" * 500000, b'{"a":' * 150000, b'{"jsonrpc":"2.0","id":NaN,"method":"ping"}'), ids=("lists", "objects", "NaN"))
+def test_text_that_python_alone_would_accept_or_choke_on_is_a_parse_error(server, line):
+    assert server.handle(line)["error"]["code"] == -32700
 
 
 def test_serve_answers_line_by_line_and_skips_oversized_lines(server):
@@ -218,7 +300,7 @@ def test_a_masked_name_keeps_its_meaning_when_other_jobs_end(monkeypatch, export
     assert [(job["id"], job["user"]) for job in after] == [(job["id"], job["user"]) for job in before[1:]]
     assert not any(name in json.dumps([before, after]) for name in (ended["id"], "alice", "gpu005"))
     monkeypatch.setattr(mcp, "anonymize_state", lambda *args: {}["alice"])
-    assert tool(server, "list_jobs")["content"][0]["text"] == "cannot mask the cluster state"
+    assert tool(server, "list_jobs")["content"][0]["text"] == "collection_failed: cannot mask the cluster state"
 
 
 @pytest.mark.parametrize(
@@ -242,7 +324,8 @@ def test_a_broken_recorded_state_is_a_tool_error(tmp_path, content):
 def test_failed_collection_is_a_tool_error(monkeypatch):
     monkeypatch.setattr(mcp.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "qtop: squeue: not found\n"))
     result = tool(mcp.Server(mcp.StateSource(["-b", "slurm"])), "cluster_summary")
-    assert result["isError"] is True and result["content"][0]["text"] == "qtop failed: qtop: squeue: not found"
+    assert result["isError"] is True and result["content"][0]["text"] == "collection_failed: qtop failed: qtop: squeue: not found"
+    assert result["_meta"] == {"qtop/error": {"kind": "collection_failed", "retryable": True}} and "structuredContent" not in result
 
 
 def test_stdio_end_to_end_writes_only_protocol_messages_to_stdout(tmp_path):

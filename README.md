@@ -7,16 +7,30 @@ A read-only [MCP](https://modelcontextprotocol.io) server and command line over 
 ```sh
 qtop-mcp serve -- -b slurm -A                          # for an MCP client, names masked
 qtop-mcp call list_nodes tier=free limit=5 -- -b slurm # one answer, as the client gets it
+qtop-mcp doctor -- -b slurm                            # check qtop, one collection and every tool
 qtop-mcp tools                                         # tools and their schemas
 qtop-mcp config -- -b slurm -A                         # entry for a client's configuration
 ```
 
 Arguments after `--` go to qtop, 0.9.20261222 or newer; with both in one environment,
-`qtop mcp ...` does the same. `qtop mcp --mcp-path /path/to/qtop_mcp.py ...` runs a checkout instead. Exit status: 0, 1 for a tool error, 2 for wrong usage.
+`qtop mcp ...` does the same. `qtop mcp --mcp-path /path/to/qtop_mcp.py ...` runs a checkout instead.
+
+| Exit status | Kind of error | Try again? |
+|---|---|---|
+| 0 | none | |
+| 2 | `invalid_argument`, or wrong usage | no |
+| 3 | `not_found`: no such job in the current state | later |
+| 4 | `collection_failed`: the scheduler or qtop did | later |
+| 5 | `timeout`: raise `--timeout` | later |
+| 6 | `unreadable`: a saved file that cannot give the answer | no |
+
+A client finds the same kind at the start of the error's text, and in `_meta` under `qtop/error`.
 
 Everything reported is the scheduler's own account, not an independent measurement.
 Masked names keep their meaning between calls of one server from qtop 0.9.20261222 on;
 each `qtop-mcp call` numbers them afresh.
+
+It speaks protocol version 2026-07-28, which has no handshake, and 2025-11-25 to 2024-11-05 with one.
 
 Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
 null if unknown) and where it comes from (`source`). `diagnostics` appears when qtop could not read
@@ -25,6 +39,10 @@ submit times, reasons and accelerators, so that "unknown" is not mistaken for "n
 
 `list_jobs min_wait=3600` lists the jobs that have waited an hour. Jobs and nodes carry the reason
 and its time where the scheduler gives them; the user guide of qtop says which do.
+
+`list_anomalies` lists what does not fit in the scheduler's own account: unavailable nodes and the jobs
+still on them, resources given out beyond what a node has, one GPU given to two jobs, and jobs on nodes
+that the job list lacks. Some sites oversubscribe on purpose, and an empty list proves no health.
 
 ## Audit recorded states
 
@@ -40,4 +58,6 @@ tool argument can name a file. Users appear as `user1`, `user2`, ... unless you 
 IDs, node names and file paths are shown, so `--audit-dir` refuses to run together with `-A`.
 Agreement with `sacct` is no independent proof: both repeat what Slurm's controller said.
 
-Tests: `python -m pytest`, with `PYTHONPATH` set to a qtop checkout for those that read its samples. Not published on PyPI.
+Tests: `python -m pytest`, with `PYTHONPATH` set to a qtop checkout for those that read its samples.
+`conformance/cases.json` holds requests and answers as plain JSON; `QTOP_MCP_COMMAND` names another
+implementation to run them against. Not published on PyPI.

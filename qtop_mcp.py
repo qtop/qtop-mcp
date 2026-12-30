@@ -4,7 +4,9 @@ import argparse
 import json
 import logging
 import re
+import subprocess  # argv list of this interpreter running qtop, never a shell
 import sys
+import time
 from typing import Any, Dict, List, Optional, Sequence
 
 import qtop_mcp_server as mcp
@@ -28,6 +30,7 @@ def _parser() -> argparse.ArgumentParser:
     call = verbs.add_parser("call", parents=[collection], help="call one tool and print the exact MCP result")
     call.add_argument("tool", choices=sorted(mcp.TOOLS))
     call.add_argument("arguments", nargs="*", metavar="NAME=VALUE")
+    verbs.add_parser("doctor", parents=[collection], help="check qtop, one collection and every tool, with their times")
     verbs.add_parser("config", help="print the mcpServers entry for an MCP client")
     return parser
 
@@ -44,8 +47,28 @@ def _arguments(tool: str, pairs: Sequence[str]) -> Dict[str, Any]:
     return values
 
 
+def doctor(server: mcp.Server) -> int:
+    """Print qtop's support report, then try each tool that needs no argument; return the first failure's exit status."""
+    support = subprocess.run([sys.executable, "-m", "qtop_py.qtop", "--support-info"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, universal_newlines=True, check=False)
+    print(support.stdout.strip() or "qtop --support-info failed with exit status %d" % support.returncode)
+    status = 0
+    for name in (entry["name"] for entry in mcp.tool_definitions(server.audits is not None) if not entry["inputSchema"]["required"]):
+        if status and name != mcp.AUDIT:
+            continue  # the others read the same state: do not ask a failing scheduler again
+        started = time.time()
+        result = server.call_tool({"name": name})
+        size = len(result["content"][0]["text"])
+        print("%-16s %s in %.1f s" % (name, result["content"][0]["text"] if result["isError"] else "ok, %d characters," % size, time.time() - started))
+        status = status or _exit_status(result)
+    return status
+
+
+def _exit_status(result: Dict[str, Any]) -> int:
+    return mcp.KINDS[result["_meta"][mcp.ERROR_KEY]["kind"]][0] if result["isError"] else 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Run one command and return its exit status: 0, 1 for a tool error, 2 for wrong usage."""
+    """Run one command and return its exit status: 0, 2 for wrong usage, or that of the tool error's kind."""
     argv = list(sys.argv[1:] if argv is None else argv)
     split = argv.index("--") if "--" in argv else len(argv)
     qtop_args: List[str] = argv[split + 1 :]
@@ -69,6 +92,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.verb == "serve":
         server.serve(sys.stdin.buffer, sys.stdout.buffer)
         return 0
+    if args.verb == "doctor":
+        return doctor(server)
     try:
         arguments = _arguments(args.tool, args.arguments)
     except ValueError as error:
@@ -76,7 +101,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_USAGE
     result = server.call_tool({"name": args.tool, "arguments": arguments})
     print(json.dumps(result, indent=1))
-    return int(result["isError"])
+    return _exit_status(result)
 
 
 if __name__ == "__main__":
