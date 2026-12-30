@@ -205,7 +205,37 @@ def test_anomalies_name_what_does_not_fit_and_nothing_else(tmp_path):
     ]
     assert tool(server, "list_nodes", tier="unavailable")["nodes"][0]["queues"] == ["q"]  # a null queue name is left out
     assert result["anomalies"][0]["reason"] == "bad fan" and result["anomalies"][2]["resources"] == {"gpu": {"configured": 2, "allocated": 3}}
-    assert set(result["counts"].values()) == {1} and tool(server, "list_anomalies", kind="overcommitted")["matched"] == 1
+    assert {kind for kind, count in result["counts"].items() if count == 1} == set(mcp.ANOMALIES) - {"idle_allocation", "load_without_jobs"} and "note" not in result
+    assert tool(server, "list_anomalies", kind="overcommitted")["matched"] == 1
+
+
+def test_the_load_a_node_reports_is_held_against_its_jobs(tmp_path):
+    jsonschema = pytest.importorskip("jsonschema")
+    now, gpus = 1793700000, [dict(GPU, count=2)]
+    nodes = [
+        _node("works", ["1", "1"], load=1.9, load_time=now),
+        _node("idle", ["1", "1"], load=0.05, load_time=now - 60),
+        _node("on-gpus", ["1", "1"], load=0.05, load_time=now, gpu_configured=gpus, gpu_used=gpus),
+        _node("silent", ["1", "1"], load=0.05, load_time=now - 3600),
+        _node("stray", [], load=7.5, load_time=now),
+        _node("services", [], load=0.9, load_time=now),
+        _node("off", [], load=9, load_time=now, state="d"),
+        _node("undated", ["1"], load=0.0),
+    ]
+    for node in nodes:
+        node["core_job_map"] = {str(core): job for core, job in node["core_job_map"].items()}
+    state = {"jobs": [{"id": "1", "user": "u", "state": "R", "queue": "q"}], "queues": [], "nodes": nodes}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    server = mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json")))
+    result = tool(server, "list_anomalies")
+    jsonschema.Draft202012Validator(mcp.output_schema("list_anomalies")).validate(result)
+    found = [(entry["kind"], entry["node"], entry.get("load"), entry.get("cpus_allocated")) for entry in result["anomalies"]]
+    assert found == [("idle_allocation", "idle", 0.05, 2), ("load_without_jobs", "stray", 7.5, 0), ("unavailable_node", "off", None, None), ("idle_allocation", "undated", 0.0, 1)]
+    assert tool(server, "list_nodes", name_prefix="idle")["nodes"][0]["load"] == 0.05
+    assert tool(server, "capabilities")["facts"]["node_load"] == {"records": 8, "with_fact": 8}
+    state["jobs"] = []
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    assert "1 of 1 jobs" in tool(mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json"))), "list_anomalies")["note"]
 
 
 def test_protocol_errors_and_notifications(server):
