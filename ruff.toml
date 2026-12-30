@@ -1,0 +1,6 @@
+line-length = 180
+target-version = "py38"
+extend-exclude = [".qtop"]
+
+[lint]
+select = ["B", "E", "F"]
