@@ -110,6 +110,9 @@ their own exit statuses, protocol version 2026-07-28 beside the older ones, and 
 1. In each result: `complete`. Needs qtop first: it leaves its counters out both when every row was read
    and when the backend counts nothing, so today their absence proves neither.
 
+`benchmark.py` begins SHOULD 4 on made-up accounting: it scores the audit against known faults, and
+names those it cannot see. Real `sacct` output from a site is still missing.
+
 `conformance/cases.json` holds what any implementation must answer, as JSON. A port to another language
 MUST pass it: `QTOP_MCP_COMMAND="./my-port" python -m pytest test_conformance.py`.
 
