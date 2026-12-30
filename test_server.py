@@ -204,6 +204,49 @@ def test_protocol_errors_and_notifications(server):
     assert server.handle(b'{"jsonrpc":"2.0","id":7,"result":{}}') is None
 
 
+META = "io.modelcontextprotocol/"
+
+
+def modern(server, method, version=mcp.MODERN, **params):
+    return call(server, method, dict(params, _meta={META + "protocolVersion": version, META + "clientCapabilities": {}}))
+
+
+def test_the_modern_protocol_needs_no_handshake(server):
+    found = modern(server, "server/discover")["result"]
+    assert found["supportedVersions"] == [mcp.MODERN] and found["capabilities"] == {"tools": {}} and found["instructions"] == mcp.INSTRUCTIONS
+    listed = modern(server, "tools/list")["result"]
+    assert listed["tools"] == call(server, "tools/list")["result"]["tools"]
+    assert all(result["ttlMs"] > 0 and result["cacheScope"] == "private" for result in (found, listed))
+    answers = [modern(server, "tools/call", name="job_status", arguments={"job_id": job}) for job in ("481318", "999")]
+    assert answers[0]["result"]["structuredContent"]["job"]["user"] == "alice"
+    assert answers[1]["result"]["_meta"]["qtop/error"]["kind"] == "not_found"  # beside the server's own entry
+    for result in (found, listed, *(answer["result"] for answer in answers)):
+        assert result["resultType"] == "complete" and result["_meta"][META + "serverInfo"]["name"] == "qtop"
+
+
+def test_each_era_refuses_what_belongs_to_the_other(server):
+    assert modern(server, "server/discover", "2027-01-01")["error"] == {
+        "code": -32022,
+        "message": "Unsupported protocol version",
+        "data": {"supported": [mcp.MODERN], "requested": "2027-01-01"},
+    }
+    assert [modern(server, method)["error"]["code"] for method in ("ping", "initialize")] == [-32601, -32601]
+    assert call(server, "server/discover")["error"]["code"] == -32602
+    assert call(server, "tools/list", {"_meta": {META + "protocolVersion": mcp.MODERN}})["error"]["code"] == -32602
+    older = call(server, "tools/list", {"_meta": {"progressToken": 1}})["result"]
+    assert set(older) == {"tools"}
+
+
+@pytest.mark.parametrize("name", (["list_nodes"], {"a": 1}, None, 7))
+def test_a_tool_name_that_is_not_text_is_refused(server, name):
+    assert call(server, "tools/call", {"name": name})["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize("line", (b"[" * 500000, b'{"a":' * 150000, b'{"jsonrpc":"2.0","id":NaN,"method":"ping"}'), ids=("lists", "objects", "NaN"))
+def test_text_that_python_alone_would_accept_or_choke_on_is_a_parse_error(server, line):
+    assert server.handle(line)["error"]["code"] == -32700
+
+
 def test_serve_answers_line_by_line_and_skips_oversized_lines(server):
     oversized = b'{"pad":"' + b"x" * mcp.MAX_MESSAGE_BYTES + b'"}\n'
     reader = io.BytesIO(oversized + b'\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n')

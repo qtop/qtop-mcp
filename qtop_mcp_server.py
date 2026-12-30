@@ -24,8 +24,12 @@ from qtop_py import __version__, audit
 from qtop_py.core_api import anonymize_state, validate_cluster_state
 from qtop_py.metrics import TIERS, find_backend, node_tier
 
-PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")  # newest first; the client's is kept if listed
+MODERN = "2026-07-28"  # no handshake: each request names its version, and each result its kind
+META = "io.modelcontextprotocol/"
+CACHE = {"ttlMs": 300000, "cacheScope": "private"}  # of the tool list, which is fixed while the server runs
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # newest first; the client's is kept if listed
 MAX_MESSAGE_BYTES = 1 << 20
+SERVER_INFO = {"name": "qtop", "title": "qtop cluster view", "version": __version__}
 RESULT_VERSION = 1  # of the tools' results; raised when a field changes its meaning or goes away
 NOW = ""  # the key under which a tool finds the time of collection; no argument can have this name
 MAX_LIMIT = 1000
@@ -579,18 +583,53 @@ def check_arguments(name: str, arguments: object) -> Dict[str, Any]:
 # --- JSON-RPC over stdio ------------------------------------------------------------------------
 
 
+class ProtocolError(Exception):
+    """A request the protocol refuses: a JSON-RPC error with this code."""
+
+    def __init__(self, code: int, message: str, data: Optional[Dict[str, Any]] = None) -> None:
+        super().__init__(message)
+        self.error = OrderedDict([("code", code), ("message", message)] + ([("data", data)] if data else []))
+
+
+def is_modern(method: str, params: Mapping[str, Any]) -> bool:
+    """Tell whether a request comes from protocol 2026-07-28 on, and refuse it if its _meta is wrong."""
+    meta = params.get("_meta")
+    meta = meta if isinstance(meta, dict) else {}
+    if META + "protocolVersion" not in meta and method != "server/discover":
+        return False
+    version = meta.get(META + "protocolVersion")
+    if not isinstance(version, str) or not isinstance(meta.get(META + "clientCapabilities"), dict):
+        raise ProtocolError(-32602, "_meta needs %sprotocolVersion and %sclientCapabilities" % (META, META))
+    if version != MODERN:
+        raise ProtocolError(-32022, "Unsupported protocol version", {"supported": [MODERN], "requested": version[:100]})
+    return True
+
+
+def _refuse_constant(name: str) -> None:
+    raise ValueError("%s is not JSON" % name)  # Python would accept NaN, and send it back as an id
+
+
 class Server(object):
-    """Answer MCP requests: initialize, ping, tools/list and tools/call."""
+    """Answer MCP requests: tools/list and tools/call, with initialize and ping before 2026-07-28 and server/discover since."""
 
     def __init__(self, source: StateSource, audits: Optional[AuditSource] = None) -> None:
         self.source = source
         self.audits = audits
-        self.methods: Dict[str, Callable[[Mapping[str, Any]], Any]] = {
+        self.methods: Dict[str, Callable[[Mapping[str, Any]], Dict[str, Any]]] = {
             "initialize": self.initialize,
             "ping": lambda params: {},
-            "tools/list": lambda params: {"tools": tool_definitions(self.audits is not None)},
+            "tools/list": self.list_tools,
             "tools/call": self.call_tool,
         }
+        self.modern: Dict[str, Callable[[Mapping[str, Any]], Dict[str, Any]]] = {
+            "server/discover": lambda params: dict(CACHE, supportedVersions=[MODERN], capabilities={"tools": {}}, instructions=INSTRUCTIONS),
+            "tools/list": lambda params: dict(self.list_tools(params), **CACHE),
+            "tools/call": self.call_tool,
+        }
+
+    def list_tools(self, params: Mapping[str, Any]) -> Dict[str, Any]:
+        """Answer tools/list, always in the same order and on one page."""
+        return {"tools": tool_definitions(self.audits is not None)}
 
     @staticmethod
     def initialize(params: Mapping[str, Any]) -> Dict[str, Any]:
@@ -599,7 +638,7 @@ class Server(object):
         return {
             "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "qtop", "title": "qtop cluster view", "version": __version__},
+            "serverInfo": SERVER_INFO,
             "instructions": INSTRUCTIONS,
         }
 
@@ -616,8 +655,8 @@ class Server(object):
     def call_tool(self, params: Mapping[str, Any]) -> Dict[str, Any]:
         """Answer tools/call; argument and collection problems are isError results."""
         name = params.get("name")
-        if name not in TOOLS:
-            raise LookupError("unknown tool: %s" % str(name)[:100])
+        if not isinstance(name, str) or name not in TOOLS:
+            raise ProtocolError(-32602, "unknown tool: %s" % str(name)[:100])
         try:
             arguments = check_arguments(str(name), params.get("arguments", {}))
             view = TOOLS[str(name)][2]
@@ -641,27 +680,31 @@ class Server(object):
         if len(line) > MAX_MESSAGE_BYTES:
             return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "message larger than %d bytes" % MAX_MESSAGE_BYTES}}
         try:
-            message = json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+            message = json.loads(line.decode("utf-8"), parse_constant=_refuse_constant)
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method", ""), str):
             return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request (batches are not supported)"}}
         if "method" not in message:
             return None  # a response to a request this server never sends
-        request_id = message.get("id")
-        is_request = "id" in message
-        method = self.methods.get(message["method"])
-        params = message.get("params") or {}
-        if not is_request:
+        if "id" not in message:
             return None  # notifications/initialized, cancellations: nothing to answer
-        if method is None:
-            return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "method not found: %s" % message["method"][:100]}}
-        if not isinstance(params, dict):
-            return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": "params must be an object"}}
         try:
-            return {"jsonrpc": "2.0", "id": request_id, "result": method(params)}
-        except LookupError as error:
-            return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": str(error)}}
+            return {"jsonrpc": "2.0", "id": message["id"], "result": self._answer(message["method"], message.get("params") or {})}
+        except ProtocolError as error:
+            return {"jsonrpc": "2.0", "id": message["id"], "error": error.error}
+
+    def _answer(self, method: str, params: object) -> Dict[str, Any]:
+        if not isinstance(params, dict):
+            raise ProtocolError(-32602, "params must be an object")
+        modern = is_modern(method, params)
+        methods = self.modern if modern else self.methods
+        if method not in methods:
+            raise ProtocolError(-32601, "method not found: %s" % method[:100])
+        result = methods[method](params)
+        if modern:
+            result = dict(result, resultType="complete", _meta=dict(result.get("_meta", {}), **{META + "serverInfo": SERVER_INFO}))
+        return result
 
     def serve(self, reader: Any, writer: Any) -> None:
         """Answer each line of reader on writer until end of input."""

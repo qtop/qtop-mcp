@@ -30,6 +30,8 @@ Everything reported is the scheduler's own account, not an independent measureme
 Masked names keep their meaning between calls of one server from qtop 0.9.20261222 on;
 each `qtop-mcp call` numbers them afresh.
 
+It speaks protocol version 2026-07-28, which has no handshake, and 2025-11-25 to 2024-11-05 with one.
+
 Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
 null if unknown) and where it comes from (`source`). `diagnostics` appears when qtop could not read
 or match something, with its counts. `capabilities` counts the records that carry
