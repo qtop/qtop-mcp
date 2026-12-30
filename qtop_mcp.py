@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import re
 import sys
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -19,6 +20,9 @@ def _parser() -> argparse.ArgumentParser:
     collection.add_argument("--input", metavar="FILE", help="read this qtop -E export or recorded state instead of running qtop")
     collection.add_argument("--cache-ttl", type=float, default=30.0, metavar="SECS", help="reuse a collected state this long (default 30)")
     collection.add_argument("--timeout", type=float, default=120.0, metavar="SECS", help="time limit of one qtop run (default 120)")
+    collection.add_argument("--audit-dir", metavar="DIR", help="offer audit_report over the states qtop -w or --record saved in DIR")
+    collection.add_argument("--sacct", metavar="FILE", help="let audit_report compare them with this saved sacct output")
+    collection.add_argument("--audit-users", action="store_true", help="let audit_report name the users (default: user1, user2, ...)")
     verbs.add_parser("serve", parents=[collection], help="read-only MCP server over stdin and stdout")
     verbs.add_parser("tools", help="print the tools with their input and output schemas as JSON")
     call = verbs.add_parser("call", parents=[collection], help="call one tool and print the exact MCP result")
@@ -56,7 +60,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if args.input and qtop_args:
         parser.error("--input and qtop arguments are exclusive")
-    server = mcp.Server(mcp.StateSource(qtop_args, args.input, args.cache_ttl, args.timeout))
+    if (args.sacct or args.audit_users) and not args.audit_dir:
+        parser.error("--sacct and --audit-users need --audit-dir")
+    source = mcp.StateSource(qtop_args, args.input, args.cache_ttl, args.timeout)
+    if args.audit_dir and any(re.match(r"-[A-Za-z]*A|--an", arg) for arg in qtop_args):  # also -GA and --anon
+        parser.error("--audit-dir would show the names that -A masks; use one of them")
+    server = mcp.Server(source, mcp.AuditSource(args.audit_dir, args.sacct, args.audit_users) if args.audit_dir else None)
     if args.verb == "serve":
         server.serve(sys.stdin.buffer, sys.stdout.buffer)
         return 0

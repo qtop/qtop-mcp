@@ -100,6 +100,6 @@ def test_min_wait_is_refused_when_the_time_of_collection_is_unknown(capsys, reco
 def test_only_documented_functions_of_qtop_are_used():
     tree = ast.parse(open(qtop_mcp.mcp.__file__, encoding="utf-8").read())
     imports = {(node.module, alias.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module.startswith("qtop") for alias in node.names}
-    assert imports == {("qtop_py", "__version__"), ("qtop_py.core_api", "anonymize_state"), ("qtop_py.core_api", "validate_cluster_state")} | {
+    assert imports == {("qtop_py", "__version__"), ("qtop_py", "audit"), ("qtop_py.core_api", "anonymize_state"), ("qtop_py.core_api", "validate_cluster_state")} | {
         ("qtop_py.metrics", name) for name in ("TIERS", "find_backend", "node_tier")
     }
