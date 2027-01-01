@@ -230,6 +230,8 @@ class StateSource(object):
 
     @staticmethod
     def _valid(state: Any) -> Dict[str, Any]:
+        if isinstance(state, dict):  # only --json prints these, and an older qtop refuses them
+            state = {key: value for key, value in state.items() if key not in ("qtop_version", "cluster_name")}
         return dict(validate_cluster_state(state, tolerant=True))
 
     def _read_file(self, path: str) -> Dict[str, Any]:

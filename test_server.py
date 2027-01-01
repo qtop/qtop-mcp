@@ -443,3 +443,9 @@ def test_stdio_end_to_end_writes_only_protocol_messages_to_stdout(tmp_path):
     responses = [json.loads(line) for line in result.stdout.splitlines()]
     assert [response["id"] for response in responses] == [1, 2]
     assert responses[1]["result"]["structuredContent"]["nodes"]["unavailable"] == 1
+
+
+def test_json_output_of_a_newer_qtop_is_read_by_any(tmp_path):
+    state = {"qtop_version": "9", "cluster_name": "c1", "jobs": [], "nodes": [], "queues": []}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert tool(mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json"))), "cluster_summary")["nodes"]["total"] == 0
