@@ -77,13 +77,13 @@ def _node(name, used, state="-", **fields):
 
 
 NODES = [
-    _node("roomy", 0, gpu_configured=[_gpus("a100", 4)]),
+    _node("roomy", 0, gpu_used=[], gpu_configured=[_gpus("a100", 4)]),
     _node("tight", 4, gpu_configured=[_gpus("a100", 4)], gpu_used=[_gpus("a100", 2)]),
     _node("untyped", 4, gpu_configured=[_gpus("a100", 2)], gpu_used=[_gpus(None, 1)]),
     _node("no-cpus", 8, gpu_configured=[_gpus("a100", 4)]),
     _node("down", 0, state="d", gpu_configured=[_gpus("a100", 4)]),
     _node("plain", 0, qname=["cpu"]),
-    _node("mixed", 0, gpu_configured=[_gpus("a100", 1), _gpus("h100", 1)]),
+    _node("mixed", 0, gpu_used=[], gpu_configured=[_gpus("a100", 1), _gpus("h100", 1)]),
 ]
 
 
