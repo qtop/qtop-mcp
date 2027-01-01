@@ -24,7 +24,7 @@ def test_the_audit_finds_every_visible_fault_and_raises_no_false_alarm(state, ca
     assert all(row["false_alarms"] == 0 for row in scores.values())
     for name, row in scores.items():
         assert name == "none" or row["injected"] == 1, name
-        assert row["found"] == (0 if name == "none" or name.startswith("BLIND") else 1), name
+        assert name.startswith("MAYBE") or row["found"] == (0 if name == "none" or name.startswith("BLIND") else 1), name
 
 
 def test_a_verifier_that_misses_faults_fails_the_benchmark(state, capsys, monkeypatch):

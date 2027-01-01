@@ -468,3 +468,9 @@ def test_jobs_without_numbered_cpus_hold_their_node(tmp_path):
 def test_capabilities_use_the_names_of_the_audit(server):
     result = tool(server, "capabilities")
     assert set(result["observed"]) | set(result["not_observed"]) == set(mcp.audit.RESOURCE_STATES)
+
+
+def test_json_output_of_a_newer_qtop_is_read_by_any(tmp_path):
+    state = {"qtop_version": "9", "cluster_name": "c1", "jobs": [], "nodes": [], "queues": []}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert tool(mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json"))), "cluster_summary")["nodes"]["total"] == 0
