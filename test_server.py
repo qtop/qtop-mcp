@@ -84,7 +84,7 @@ def test_every_result_matches_its_output_schema(tmp_path, sample, backend):
         result = tool(server, name, **arguments)
         jsonschema.Draft202012Validator(schemas[name]).validate(result)
         assert set(result) <= set(schemas[name]["properties"]), name  # nothing undescribed
-        assert 0 <= result["staleness_seconds"] < 120 and result["source"] == {"kind": "scheduler", "backend": backend}
+        assert result["staleness_seconds"] is None and result["source"] == {"kind": "scheduler", "backend": backend}
 
 
 def test_submit_times_and_reasons_are_described_and_counted(tmp_path, export):
@@ -301,13 +301,18 @@ def test_serve_answers_line_by_line_and_skips_oversized_lines(server):
     assert responses[0]["error"]["code"] == -32600 and responses[1]["result"] == {}
 
 
+def _record(command, state):
+    """Save state as qtop --record does."""
+    saved = {"scheduler": "slurm", "observed_utc": ["2026-12-22T12:00:00Z"] * 2, "state": state}
+    Path(command[-1].split("=", 1)[1], "qtop_state_x.json.gz").write_bytes(gzip.compress(json.dumps(saved).encode()))
+
+
 def test_collection_runs_qtop_with_server_start_arguments_only(monkeypatch, export):
     commands = []
 
     def fake_run(command, **kwargs):
         commands.append(command)
-        savepath = command[command.index("-o") + 1].split("=", 1)[1]
-        Path(savepath, "qtop_json_20261201T000000_x.json").write_text(Path(export).read_text())
+        _record(command, json.loads(Path(export).read_text()))
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(mcp.subprocess, "run", fake_run)
@@ -315,7 +320,7 @@ def test_collection_runs_qtop_with_server_start_arguments_only(monkeypatch, expo
     tool(server, "job_status", job_id="$(id); -b pbs")
     tool(server, "list_jobs", user="--option=savepath=/etc")
     assert len(commands) == 2 and commands[0][:-1] == commands[1][:-1]  # only the temporary savepath differs
-    assert commands[0][3:5] == ["-b", "slurm"] and commands[0][5:9] == ["-E", "-O", "-c", "OFF"]  # the server itself applies -A
+    assert commands[0][5:7] == ["-b", "slurm"] and commands[0][7:11] == ["--record", "-O", "-c", "OFF"]  # the server itself applies -A
     assert not any("$(id)" in arg or "/etc" in arg for arg in commands[0] + commands[1])
 
 
@@ -329,8 +334,7 @@ def test_a_masked_name_keeps_its_meaning_when_other_jobs_end(monkeypatch, export
     ended = state["jobs"][0]
 
     def fake_run(command, **kwargs):
-        savepath = command[command.index("-o") + 1].split("=", 1)[1]
-        Path(savepath, "qtop_json_20261201T000000_x.json").write_text(json.dumps(state))
+        _record(command, state)
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(mcp.subprocess, "run", fake_run)
@@ -372,6 +376,51 @@ def test_failed_collection_is_a_tool_error(monkeypatch):
     assert result["_meta"] == {"qtop/error": {"kind": "collection_failed", "retryable": True}} and "structuredContent" not in result
 
 
+def test_a_failing_scheduler_is_not_asked_again_at_once(monkeypatch):
+    commands = []
+    monkeypatch.setattr(mcp.subprocess, "run", lambda command, **kwargs: commands.append(command) or subprocess.CompletedProcess(command, 1, "", "down\n"))
+    server = mcp.Server(mcp.StateSource(["-b", "slurm"]))
+    assert all("down" in tool(server, "cluster_summary")["content"][0]["text"] for _ in range(20)) and len(commands) == 1
+    monkeypatch.setattr(mcp, "FAILURE_AGE", 0)
+    tool(server, "cluster_summary")
+    assert len(commands) == 2
+
+
+@pytest.mark.parametrize(
+    "content, kind",
+    (('{"jobs": [{"id": "1", "user": "u", "state": "R", "queue": "q", "submit_time": 1%s}], "nodes": [], "queues": []}' % ("0" * 18), "internal"), ("[" * 200000, "unreadable")),
+)
+def test_no_record_ends_the_server(tmp_path, content, kind):
+    (tmp_path / "state.json").write_text(content)
+    writer = io.BytesIO()
+    calls = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_jobs"}}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
+    mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json"))).serve(io.BytesIO(calls), writer)
+    failed, pong = [json.loads(line)["result"] for line in writer.getvalue().splitlines()]
+    assert failed["_meta"]["qtop/error"]["kind"] == kind and pong == {}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="shell scripts stand in for the scheduler")
+def test_a_timeout_leaves_no_scheduler_command_behind(tmp_path, monkeypatch):
+    for name in ("sinfo", "squeue", "scontrol"):
+        (tmp_path / name).write_text("#!/bin/sh\necho $$ >> '%s/pids'\nexec sleep 30\n" % tmp_path)
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    result = tool(mcp.Server(mcp.StateSource(["-b", "slurm"], timeout=2)), "cluster_summary")
+    assert result["_meta"]["qtop/error"]["kind"] == "timeout" and "timed out after 2 seconds" in result["content"][0]["text"]
+    started = (tmp_path / "pids").read_text().split()
+    assert started
+    for pid in started:
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid), 0)
+
+
+def test_a_time_in_the_future_gives_no_age(tmp_path, export):
+    path = tmp_path / "state.json.gz"
+    path.write_bytes(gzip.compress(json.dumps({"scheduler": "slurm", "observed_utc": ["2099-01-01T00:00:00Z"] * 2, "state": json.loads(Path(export).read_text())}).encode()))
+    assert tool(mcp.Server(mcp.StateSource(state_file=str(path))), "cluster_summary")["staleness_seconds"] is None
+
+
 def test_stdio_end_to_end_writes_only_protocol_messages_to_stdout(tmp_path):
     env = dict(os.environ, HOME=str(tmp_path))
     env.pop("QTOP_SCHEDULER", None)
@@ -394,3 +443,9 @@ def test_stdio_end_to_end_writes_only_protocol_messages_to_stdout(tmp_path):
     responses = [json.loads(line) for line in result.stdout.splitlines()]
     assert [response["id"] for response in responses] == [1, 2]
     assert responses[1]["result"]["structuredContent"]["nodes"]["unavailable"] == 1
+
+
+def test_json_output_of_a_newer_qtop_is_read_by_any(tmp_path):
+    state = {"qtop_version": "9", "cluster_name": "c1", "jobs": [], "nodes": [], "queues": []}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert tool(mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json"))), "cluster_summary")["nodes"]["total"] == 0

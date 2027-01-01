@@ -23,6 +23,7 @@ Arguments after `--` go to qtop, 0.9.20261222 or newer; with both in one environ
 | 4 | `collection_failed`: the scheduler or qtop did | later |
 | 5 | `timeout`: raise `--timeout` | later |
 | 6 | `unreadable`: a saved file that cannot give the answer | no |
+| 7 | `internal`: a mistake of this server, explained in its log | no |
 
 A client finds the same kind at the start of the error's text, and in `_meta` under `qtop/error`.
 

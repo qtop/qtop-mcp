@@ -40,7 +40,17 @@ def test_call_prints_the_same_result_as_the_server(capsys, monkeypatch):
     assert set(json.loads(out.buffer.getvalue())["result"]) == set(json.loads(output))
 
 
-@pytest.mark.parametrize("argv", (["call", "nope"], ["call", "list_nodes", "tier"], ["call", "list_nodes", "limit=many"], ["serve", "--input", "x", "--", "-b", "slurm", "-w"], []))
+@pytest.mark.parametrize(
+    "argv",
+    (
+        ["call", "nope"],
+        ["call", "list_nodes", "tier"],
+        ["call", "list_nodes", "limit=many"],
+        ["call", "list_nodes", "--cache-ttl", "nan"],
+        ["serve", "--input", "x", "--", "-b", "slurm", "-w"],
+        [],
+    ),
+)
 def test_wrong_usage_exits_with_2(argv, capsys):
     try:
         code = qtop_mcp.main(argv)
@@ -63,7 +73,8 @@ def test_an_argument_outside_the_schema_is_a_tool_error(capsys):
         (["list_nodes", "--input", "/nonexistent"], 6),
     ),
 )
-def test_each_kind_of_error_has_its_exit_status(capsys, argv, status):
+def test_each_kind_of_error_has_its_exit_status(capsys, monkeypatch, argv, status):
+    monkeypatch.setattr(qtop_mcp.mcp, "GRACE", 0)  # the demo runs no scheduler command that could time out
     code, output = run(capsys, "call", *argv)
     failure = json.loads(output)["_meta"]["qtop/error"]
     assert code == status and qtop_mcp.mcp.KINDS[failure["kind"]] == (status, failure["retryable"])
