@@ -94,8 +94,8 @@ qtop -b slurm -E -O && python benchmark.py qtop_json_*.json
 ```
 
 `benchmark.py` puts one known fault at a time into recorded Slurm states or into accounting made to agree
-with them, and counts what the audit finds. Over the 14 Slurm samples of qtop it finds all 377 faults it
-could see, without a false alarm, and none of the 135 marked `BLIND`: another GPU model, more CPUs than
+with them, and counts what the audit finds. Over the 20 Slurm samples of qtop it finds all 503 faults it
+could see, without a false alarm, and none of the 180 marked `BLIND`: another GPU model, more CPUs than
 allocated, and whatever the scheduler and its accounting get wrong together. Only telemetry or a
 measurement inside the job can show the last kind.
 
