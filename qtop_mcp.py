@@ -19,14 +19,21 @@ CACHE_TTL, TIMEOUT = 30.0, 120.0  # seconds
 ME = ""  # --me; the name is looked up where the server runs
 
 
+def _seconds(text: str) -> float:
+    value = float(text)
+    if not 0 <= value <= 86400:  # false for nan as well
+        raise argparse.ArgumentTypeError("expected 0 to 86400 seconds")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="qtop-mcp", description=__doc__, epilog="Arguments after -- go to qtop, e.g. -- -b slurm -A")
     verbs = parser.add_subparsers(dest="verb", metavar="COMMAND")
     verbs.required = True
     collection = argparse.ArgumentParser(add_help=False)
     collection.add_argument("--input", metavar="PATH", help="never run a scheduler command: read this qtop -E export, recorded state, or the newest one in this directory")
-    collection.add_argument("--cache-ttl", type=float, default=CACHE_TTL, metavar="SECS", help="reuse a collected state this long (default 30)")
-    collection.add_argument("--timeout", type=float, default=TIMEOUT, metavar="SECS", help="time limit of one qtop run (default 120)")
+    collection.add_argument("--cache-ttl", type=_seconds, default=CACHE_TTL, metavar="SECS", help="reuse a collected state this long (default 30)")
+    collection.add_argument("--timeout", type=_seconds, default=TIMEOUT, metavar="SECS", help="time limit of the scheduler's commands (default 120); qtop gets 10 seconds more")
     one_user = collection.add_mutually_exclusive_group()
     one_user.add_argument("--user", metavar="NAME", help="show only this user's jobs in full; hide the names and job IDs of all others")
     one_user.add_argument("--me", action="store_const", dest="user", const=ME, help="the same for the account that runs the server")

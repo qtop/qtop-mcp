@@ -10,6 +10,7 @@ import calendar
 import glob
 import gzip
 import json
+import logging
 import os
 import re
 import subprocess  # argv list of this interpreter running qtop, never a shell
@@ -37,6 +38,9 @@ RESULT_VERSION = 1  # of the tools' results; raised when a field changes its mea
 NOW = ""  # the key under which a tool finds the time of collection; no argument can have this name
 MAX_LIMIT = 1000
 STATE_LIMIT = 64 * 1024 * 1024  # decompressed bytes of a recorded state
+CLOCK_SKEW = 60  # seconds that another host's clock may be ahead
+GRACE = 10.0  # seconds more for qtop than for the scheduler: only qtop ends the commands it started
+FAILURE_AGE = 10.0  # seconds a failed collection is remembered, so that a client that tries again does not burden the scheduler
 UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 TEXT_PATTERN = re.compile(r"[^\x00-\x1f\x7f]{1,256}")
 INSTRUCTIONS = (
@@ -70,6 +74,7 @@ KINDS = {  # of tool errors: (exit status of the command line, whether the same 
     "collection_failed": (4, True),
     "timeout": (5, True),
     "unreadable": (6, False),  # a saved state or report that does not support the answer
+    "internal": (7, False),  # a mistake of this server; its log has the details
 }
 
 ONE_USER = " This server is for the user %s: list_jobs shows their jobs unless you ask for another user, and everybody else's jobs are other-1, other-2, ... of the user %s."
@@ -142,6 +147,7 @@ class StateSource(object):
         self.one_user = OneUser(user) if user else None
         self.recorded: Optional[str] = None  # the scheduler a recorded state names
         self._cached: Optional[Tuple[float, Dict[str, Any], Dict[str, Any]]] = None
+        self._failed: Optional[Tuple[float, ToolError]] = None
 
     def scheduler(self, state: Mapping[str, Any]) -> Optional[str]:
         """The backend named by -b/--batch-system (once --batchSystem), or by a schema 2 state's source."""
@@ -159,7 +165,13 @@ class StateSource(object):
         """Return (when the state was collected, validated state)."""
         now = time.time()
         if self._cached is None or now - self._cached[0] >= self.max_age:
-            when, state = self._read_saved(self._newest(self.state_file)) if self.state_file else ({"collected_at": _utc_text(now)}, self._collect())
+            if self._failed and now - self._failed[0] < min(FAILURE_AGE, self.max_age):
+                raise self._failed[1]
+            try:
+                when, state = self._read_saved(self._newest(self.state_file)) if self.state_file else self._collect()
+            except ToolError as error:
+                self._failed = (time.time(), error)
+                raise
             self._cached = (now, when, self.one_user.view(state) if self.one_user else self._masked(state))
         return self._cached[1:]
 
@@ -182,22 +194,23 @@ class StateSource(object):
         except (ValueError, TypeError, KeyError) as error:
             raise ToolError("collection_failed", "cannot mask the cluster state") from error  # the cause may hold a name
 
-    def _collect(self) -> Dict[str, Any]:
+    def _collect(self) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         with tempfile.TemporaryDirectory(prefix="qtop-mcp-") as savepath:
-            command = [sys.executable, "-m", "qtop_py.qtop"] + self.qtop_args + ["-E", "-O", "-c", "OFF", "-o", "savepath=" + savepath]
+            limit = ["-o", "scheduler_command_timeout=%g" % self.timeout]
+            command = [sys.executable, "-m", "qtop_py.qtop"] + limit + self.qtop_args + ["--record", "-O", "-c", "OFF", "-o", "savepath=" + savepath]
             try:
                 result = subprocess.run(  # nosec B603 # nosemgrep - fixed argv: this interpreter, qtop, server-start arguments
-                    command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, universal_newlines=True, timeout=self.timeout
+                    command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, universal_newlines=True, timeout=self.timeout + GRACE
                 )
             except subprocess.TimeoutExpired as error:
-                raise ToolError("timeout", "qtop did not finish within %d s" % self.timeout) from error
+                raise ToolError("timeout", "qtop did not finish within %d s" % (self.timeout + GRACE)) from error
             if result.returncode != 0:
                 last = [line for line in result.stderr.splitlines() if line.strip()][-1:] or ["exit status %d" % result.returncode]
-                raise ToolError("collection_failed", "qtop failed: %s" % last[0][:500])
-            exports = sorted(glob.glob(os.path.join(savepath, "qtop_json_*.json")))
-            if not exports:
-                raise ToolError("collection_failed", "qtop wrote no export")
-            return self._read_file(exports[-1])
+                raise ToolError("timeout" if " timed out after " in last[0] else "collection_failed", "qtop failed: %s" % last[0][:500])
+            recorded = glob.glob(os.path.join(savepath, "qtop_state_*.json.gz"))
+            if not recorded:
+                raise ToolError("collection_failed", "qtop recorded no state")
+            return self._read_saved(recorded[0])  # without a time of collection if qtop read saved traces (-s)
 
     def _read_saved(self, path: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Read --state FILE with the time it records; an -E export records none, so only the file's own time is known."""
@@ -212,7 +225,7 @@ class StateSource(object):
             state = self._valid(saved["state"])
             self.recorded = str(saved["scheduler"]) if saved.get("scheduler") else None
             return {"collected_at": began}, state
-        except (OSError, EOFError, ZlibError, ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
+        except (OSError, EOFError, ZlibError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError) as error:
             raise ToolError("unreadable", "cannot read the cluster state: %s" % error) from error
 
     @staticmethod
@@ -221,9 +234,9 @@ class StateSource(object):
 
     def _read_file(self, path: str) -> Dict[str, Any]:
         try:
-            with open(path, encoding="utf-8") as stream:
-                return self._valid(json.load(stream))
-        except (OSError, ValueError, TypeError, KeyError) as error:
+            with open(path, "rb") as stream:
+                return self._valid(json.loads(_bounded(stream.read(STATE_LIMIT + 1)).decode("utf-8")))
+        except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
             raise ToolError("unreadable", "cannot read the cluster state: %s" % error) from error
 
 
@@ -922,15 +935,21 @@ class Server(object):
             else:
                 when, scheduler, result = files.answer(arguments)
             collected = _seconds(when)
-            age = None if collected is None else max(0, int(time.time()) - collected)
+            age = None if collected is None else int(time.time()) - collected
+            if age is not None and age < 0:
+                age = None if age < -CLOCK_SKEW else 0  # a time in the future says nothing about the age
             origin = OrderedDict([("kind", "accounting" if name == FINISHED else "scheduler"), ("backend", scheduler)])
             envelope = [("schema_version", RESULT_VERSION), ("source", origin)] + list(when.items())
             result = OrderedDict(envelope + [("staleness_seconds", age), ("max_age_seconds", self.source.max_age)] + list(result.items()))
-        except ToolError as error:
+            text = json.dumps(result, indent=1, allow_nan=False)
+        except Exception as caught:  # whatever a record holds, the server lives on
+            if not isinstance(caught, ToolError):
+                logging.exception("%s failed", name)
+            error = caught if isinstance(caught, ToolError) else ToolError("internal", "%s failed; the server's log has the details" % name)
             hint = "; finished_jobs may know it" if name == "job_status" and error.kind == "not_found" and self.files[FINISHED] else ""
             failure = OrderedDict([("kind", error.kind), ("retryable", KINDS[error.kind][1])])
             return {"content": [{"type": "text", "text": "%s: %s%s" % (error.kind, error, hint)}], "isError": True, "_meta": {ERROR_KEY: failure}}
-        return {"content": [{"type": "text", "text": json.dumps(result, indent=1)}], "structuredContent": result, "isError": False}
+        return {"content": [{"type": "text", "text": text}], "structuredContent": result, "isError": False}
 
     def handle(self, line: bytes) -> Optional[Dict[str, Any]]:
         """Return the response to one message, or None for a notification."""
