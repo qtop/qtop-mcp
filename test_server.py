@@ -443,3 +443,28 @@ def test_stdio_end_to_end_writes_only_protocol_messages_to_stdout(tmp_path):
     responses = [json.loads(line) for line in result.stdout.splitlines()]
     assert [response["id"] for response in responses] == [1, 2]
     assert responses[1]["result"]["structuredContent"]["nodes"]["unavailable"] == 1
+
+
+def test_jobs_without_numbered_cpus_hold_their_node(tmp_path):
+    jsonschema = pytest.importorskip("jsonschema")
+    nodes = [
+        _node("held", [], slurm_job_ids=["1"]),
+        _node("partly", [], np=8, slurm_job_ids=["2"], slurm_unmapped_cpus=6),
+        _node("idle", [], state="-", cpu_allocation_source="none"),
+    ]
+    jobs = [{"id": job, "user": user, "state": "R", "queue": "q"} for job, user in (("1", "u"), ("2", "v"))]
+    source = {"backend": "slurm", "cluster_id": "c1"}
+    (tmp_path / "state.json").write_text(json.dumps({"schema_version": 2, "source": source, "jobs": jobs, "queues": [], "nodes": nodes}))
+    server = mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json")))
+    found = tool(server, "find_capacity")
+    assert [(node["name"], node["cpus_free"]) for node in found["nodes"]] == [("idle", 2), ("partly", 2)] and "Left out: 1 node" in found["note"]
+    status = tool(server, "job_status", job_id="1")
+    jsonschema.Draft202012Validator(mcp.output_schema("job_status")).validate(status)
+    assert status["placement"] == [{"node": "held", "cpus": None}] and "waiting" not in status and status["source"]["cluster_id"] == "c1"
+    hidden = mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json"), user="u"))
+    assert [node["jobs"] for node in tool(hidden, "list_nodes")["nodes"]] == [["1"], ["other-1"], []]
+
+
+def test_capabilities_use_the_names_of_the_audit(server):
+    result = tool(server, "capabilities")
+    assert set(result["observed"]) | set(result["not_observed"]) == set(mcp.audit.RESOURCE_STATES)

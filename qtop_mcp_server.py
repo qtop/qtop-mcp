@@ -37,6 +37,7 @@ SERVER_INFO = {"name": "qtop", "title": "qtop cluster view", "version": __versio
 RESULT_VERSION = 1  # of the tools' results; raised when a field changes its meaning or goes away
 NOW = ""  # the key under which a tool finds the time of collection; no argument can have this name
 MAX_LIMIT = 1000
+JOB_FIELDS = ("slurm_job_ids", "oar_job_ids")  # of a node, in qtop's schema: its jobs, also those without a place in core_job_map
 STATE_LIMIT = 64 * 1024 * 1024  # decompressed bytes of a recorded state
 CLOCK_SKEW = 60  # seconds that another host's clock may be ahead
 GRACE = 10.0  # seconds more for qtop than for the scheduler: only qtop ends the commands it started
@@ -128,6 +129,7 @@ class OneUser(object):
         for node in nodes:
             if node.get("gpu_bindings"):
                 node["gpu_bindings"] = [dict(binding, job_id=shown(binding["job_id"])) for binding in node["gpu_bindings"]]
+            node.update({field: [shown(job_id) for job_id in node[field]] for field in JOB_FIELDS if node.get(field)})
         return dict(state, jobs=jobs, nodes=nodes)
 
 
@@ -256,8 +258,22 @@ def _accelerators(resources: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]
     return views
 
 
+def _unmapped_jobs(node: Mapping[str, Any]) -> List[str]:
+    """Return the jobs on a node that the scheduler did not assign to CPUs or devices by number."""
+    mapped = set(node.get("core_job_map", {}).values()) | {binding["job_id"] for binding in node.get("gpu_bindings") or []}
+    return [job for field in JOB_FIELDS for job in node.get(field) or [] if job not in mapped]
+
+
+def _free_cpus(node: Mapping[str, Any]) -> Optional[int]:
+    """Return the CPUs that no job holds; None if jobs hold an unknown number. An idle node has no map either, and is free."""
+    unmapped = node.get("slurm_unmapped_cpus")
+    if unmapped is None and _unmapped_jobs(node):
+        return None
+    return max(0, int(node.get("np", 0)) - len(node.get("core_job_map", {})) - (unmapped or 0))
+
+
 def _node_jobs(node: Mapping[str, Any]) -> List[str]:
-    return list(OrderedDict.fromkeys(list(node.get("core_job_map", {}).values()) + [b["job_id"] for b in node.get("gpu_bindings") or []]))
+    return list(OrderedDict.fromkeys(list(node.get("core_job_map", {}).values()) + [b["job_id"] for b in node.get("gpu_bindings") or []] + _unmapped_jobs(node)))
 
 
 def _details(record: Mapping[str, Any], since: str, name: str) -> List[Tuple[str, Any]]:
@@ -297,6 +313,8 @@ def _placements(state: Mapping[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
             entry.setdefault("accelerators", []).extend(_accelerators([binding]))
             if binding.get("device_indices") is not None:
                 entry.setdefault("device_indices", []).extend(binding["device_indices"])
+        for job_id in _unmapped_jobs(node):
+            placements.setdefault(job_id, OrderedDict())[node["domainname"]] = OrderedDict([("node", node["domainname"]), ("cpus", None)])
     return {job_id: list(nodes.values()) for job_id, nodes in placements.items()}
 
 
@@ -397,11 +415,14 @@ def find_capacity(state: Mapping[str, Any], backend: Any, arguments: Mapping[str
     if queue is not None and not scope and queue not in [entry["name"] for entry in state["queues"]]:
         raise ToolError("not_found", "no queue %s in the current cluster state" % queue)
     found: List[Tuple[int, int, str, Dict[str, Any]]] = []
-    most_cpus = most_devices = 0
+    most_cpus = most_devices = unknown = 0
     for node in scope:
         if node_tier(node, backend) not in ("free", "partial"):
             continue
-        spare = max(0, int(node.get("np", 0)) - len(node.get("core_job_map", {})))
+        spare = _free_cpus(node)
+        if spare is None:
+            unknown += 1
+            continue
         free = OrderedDict((name, count) for name, count in _free_accelerators(node).items() if count and model in (None, name))
         most = max(list(free.values()) or [0])  # a job asks for devices of one type
         most_cpus, most_devices = max(most_cpus, spare), max(most_devices, most)
@@ -415,6 +436,8 @@ def find_capacity(state: Mapping[str, Any], backend: Any, arguments: Mapping[str
     result["largest_free_on_one_node"] = OrderedDict([("cpus", most_cpus), ("accelerators", most_devices)])
     result["waiting_jobs"] = sum(1 for job in state["jobs"] if job["id"] not in placed and queue in (None, job["queue"]))
     result["note"] = "Free now, by allocation only: memory, limits, reservations and the jobs already waiting are not considered, so a new job may still wait."
+    if unknown:
+        result["note"] += " Left out: %d nodes whose jobs hold an unknown number of CPUs." % unknown
     if devices and not any(node.get("gpu_configured") for node in scope):
         result["note"] += " No node here reports accelerators, so whether there are any is unknown."
     return result
@@ -493,13 +516,14 @@ def capabilities(state: Mapping[str, Any], backend: Any, arguments: Mapping[str,
         ("node_accelerators", nodes, "gpu_configured"),
         ("node_accelerator_jobs", nodes, "gpu_bindings"),
     )
+    seen = ["allocated"] + ["observed"] * any("load" in node for node in nodes)
     counts = [(name, len(records), sum(1 for record in records if record.get(key) not in absent)) for name, records, key in facts]
     return OrderedDict(
         [
             ("qtop_version", __version__),
             ("facts", OrderedDict((name, OrderedDict([("records", total), ("with_fact", known)])) for name, total, known in counts)),
-            ("observed", ["allocated"]),
-            ("not_observed", ["requested", "measured", "consumed", "accounted", "billed"]),
+            ("observed", seen),
+            ("not_observed", [name for name in audit.RESOURCE_STATES if name not in seen]),
         ]
     )
 
@@ -592,7 +616,13 @@ _NODE = _object(
     reason_since=_UTC,
 )
 _JOB = _object(("reason", "submitted_at"), id=_STRING, user=_STRING, state=_STRING, queue=_STRING, nodes=_NAMES, reason=_STRING, submitted_at=_UTC)
-_PLACEMENT = _object(("accelerators", "device_indices"), node=_STRING, cpus=_COUNT, accelerators=_DEVICES, device_indices=_list(_COUNT))
+_PLACEMENT = _object(
+    ("accelerators", "device_indices"),
+    node=_STRING,
+    cpus={"type": ["integer", "null"], "minimum": 0, "description": "null if unknown."},
+    accelerators=_DEVICES,
+    device_indices=_list(_COUNT),
+)
 _FACT = _object(records=_COUNT, with_fact=_COUNT)
 _EXPLANATION = _object(
     cause={"type": "string", "enum": list(CAUSES)},
@@ -600,7 +630,7 @@ _EXPLANATION = _object(
     meaning=_STRING,
 )
 _FINISHED_JOB = _object(
-    ("started_at", "submitted_at", "signal", "time_limit_seconds", "cpu_efficiency", "accelerators", "memory_allocated_bytes", "peak_task_memory_bytes"),
+    ("cpus", "started_at", "submitted_at", "signal", "time_limit_seconds", "cpu_efficiency", "accelerators", "memory_allocated_bytes", "peak_task_memory_bytes"),
     id=_STRING,
     user=_STRING,
     queue=_STRING,
@@ -622,7 +652,7 @@ _FINISHED_JOB = _object(
 )
 ENVELOPE = {  # in every result
     "schema_version": {"type": "integer", "const": RESULT_VERSION},
-    "source": _object(kind={"type": "string", "enum": ["scheduler", "accounting"]}, backend={"type": ["string", "null"]}),
+    "source": _object(("cluster_id",), kind={"type": "string", "enum": ["scheduler", "accounting"]}, backend={"type": ["string", "null"]}, cluster_id=_STRING),
     "collected_at": _UTC,
     "staleness_seconds": {"type": ["integer", "null"], "minimum": 0, "description": "Age of the data when this was answered; null if unknown."},
     "max_age_seconds": {"type": "number"},
@@ -918,6 +948,8 @@ class Server(object):
         backend = find_backend(scheduler)
         complete = getattr(metrics, "complete", None)  # a qtop older than 0.9.20261227 cannot tell
         when = dict(when, complete=complete(state, backend) if complete else None, **({"diagnostics": noted} if noted else {}))
+        if state.get("source"):
+            when["cluster_id"] = state["source"]["cluster_id"]
         return when, scheduler, view(state, backend, arguments)
 
     def call_tool(self, params: Mapping[str, Any]) -> Dict[str, Any]:
@@ -938,7 +970,9 @@ class Server(object):
             age = None if collected is None else int(time.time()) - collected
             if age is not None and age < 0:
                 age = None if age < -CLOCK_SKEW else 0  # a time in the future says nothing about the age
-            origin = OrderedDict([("kind", "accounting" if name == FINISHED else "scheduler"), ("backend", scheduler)])
+            origin = OrderedDict(
+                [("kind", "accounting" if name == FINISHED else "scheduler"), ("backend", scheduler)] + ([("cluster_id", when.pop("cluster_id"))] if "cluster_id" in when else [])
+            )
             envelope = [("schema_version", RESULT_VERSION), ("source", origin)] + list(when.items())
             result = OrderedDict(envelope + [("staleness_seconds", age), ("max_age_seconds", self.source.max_age)] + list(result.items()))
             text = json.dumps(result, indent=1, allow_nan=False)
