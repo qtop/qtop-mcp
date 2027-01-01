@@ -5,7 +5,7 @@ OLDEST = .qtop/4af82e441ccf25acac481a9c8df1bc42bf1519df
 NEWEST = .qtop/03838b5ec7c3632ee3507f00069811c71e4f16dd
 QTOP ?= $(NEWEST)
 UV = uv run -q --no-project --exclude-newer $(AS_OF)
-PYTEST = $(UV) --with pyyaml --with jsonschema --with pytest
+PYTEST = $(UV) --with pyyaml --with jsonschema --with pytest --with pytest-xdist
 
 .PHONY: check lint types test test-oldest
 
@@ -19,10 +19,10 @@ types: | $(QTOP)  ## The modules, without their tests
 	PYTHONPATH=$(abspath $(QTOP)) $(UV) --python 3.12 --with mypy mypy --ignore-missing-imports $(filter-out test_%,$(wildcard *.py))
 
 test: | $(QTOP)  ## Python 3.14 and the newest qtop, 0.9.20261227
-	PYTHONPATH=$(abspath $(QTOP)) $(PYTEST) --python 3.14 python -m pytest -q -rs
+	PYTHONPATH=$(abspath $(QTOP)) $(PYTEST) --python 3.14 python -m pytest -q -rs -n auto
 
 test-oldest: | $(OLDEST)  ## Python 3.8 and the oldest qtop supported, 0.9.20261222
-	PYTHONPATH=$(abspath $(OLDEST)) $(PYTEST) --python 3.8 python -m pytest -q -rs
+	PYTHONPATH=$(abspath $(OLDEST)) $(PYTEST) --python 3.8 python -m pytest -q -rs -n auto
 
 .qtop/%:
 	mkdir -p $@.part
