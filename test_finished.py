@@ -121,3 +121,9 @@ def test_the_readme_shows_the_command_whose_output_is_read():
     readme = os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md")
     with open(readme, encoding="utf-8") as stream:
         assert finished.COMMAND in stream.read().splitlines()
+
+
+def test_an_unknown_number_of_cpus_is_not_zero():
+    row = "5|u|p|COMPLETED|0:0|2026-12-22T12:00:00|2026-12-22T12:00:00|2026-12-22T13:00:00|3600|60|%s|00:10:00||"
+    text = "\n".join(["|".join(finished.FIELDS), row % "", row % "0"])
+    assert [job.get("cpus") for job in finished.read(text)[0]] == [None, 0]

@@ -56,7 +56,7 @@ def _job(row: Mapping[str, str]) -> Optional[Dict[str, Any]]:
     if state not in STATES or ended is None:
         return None
     status, signal = (int(number) for number in row["ExitCode"].split(":"))
-    elapsed, cpus = int(row["ElapsedRaw"]), int(row["AllocCPUS"] or 0)
+    elapsed, cpus = int(row["ElapsedRaw"]), int(row["AllocCPUS"]) if row["AllocCPUS"] else None
     tres = dict(pair.split("=", 1) for pair in row["AllocTRES"].split(",") if "=" in pair)
     limit = row["TimelimitRaw"]
     known = (
