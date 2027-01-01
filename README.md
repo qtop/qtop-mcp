@@ -35,7 +35,8 @@ It speaks protocol version 2026-07-28, which has no handshake, and 2025-11-25 to
 
 `--input DIR` answers from the newest `qtop_state_*.json.gz` in a directory and runs no scheduler command.
 `--me`, or `--user NAME`, shows that user's jobs in full; everybody else's become `other-1`, `other-2`, ...
-of the user `(other)`, while totals stay those of the whole cluster. [SITES.md](SITES.md) shows administrators how to serve agents from
+of the user `(other)`, while totals stay those of the whole cluster. The
+reasons that administrators give for a node's state are left out, as they may name people. [SITES.md](SITES.md) shows administrators how to serve agents from
 recorded files, over SSH.
 
 Every tool publishes an `outputSchema`, and every result says how old it is (`staleness_seconds`,
@@ -52,7 +53,8 @@ While a job waits, `job_status` says what Slurm's reason means and who can clear
 
 `find_capacity accelerators=2 accelerator_type=a100 cpus=16` names the nodes where such a task fits now, the
 tightest fit first, and the most that is free on one node. It goes by allocation only: qtop sees no memory,
-limits or reservations of jobs, and those already waiting may come first.
+limits or reservations of jobs, and those already waiting may come first. A node whose GPU use is unknown is
+left out if accelerators are asked for, and counted in the note.
 
 `finished_jobs` (prototype) tells what became of finished Slurm jobs: what ended them, exit status, CPU
 efficiency and peak memory. The server never runs `sacct`. Let a cron job save the output of this command, and name
@@ -73,6 +75,7 @@ PBS/Torque and SGE nodes also report their own load, a second opinion that the s
 (needs a qtop newer than `0.9.20261226`). `list_anomalies` then finds CPUs that jobs hold idle
 (`idle_allocation`: load below a tenth of them) and nodes busy without any job (`load_without_jobs`: load
 of 2 or more). A job that just began or waits for its input looks idle too, so ask before acting.
+`load_reported_at: null` means that the scheduler gives no time for the load, which may then be old.
 
 ## Audit recorded states
 

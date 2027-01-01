@@ -127,6 +127,7 @@ class OneUser(object):
         jobs = [job if job["id"] in mine else dict({key: job[key] for key in kept if key in job}, id=shown(job["id"]), user=self.OTHER) for job in state["jobs"]]
         nodes = [dict(node, core_job_map={core: shown(job_id) for core, job_id in node.get("core_job_map", {}).items()}) for node in state["nodes"]]
         for node in nodes:
+            node.pop("reason", None)  # an administrator's text may name people
             if node.get("gpu_bindings"):
                 node["gpu_bindings"] = [dict(binding, job_id=shown(binding["job_id"])) for binding in node["gpu_bindings"]]
             node.update({field: [shown(job_id) for job_id in node[field]] for field in JOB_FIELDS if node.get(field)})
@@ -399,6 +400,8 @@ def job_status(state: Mapping[str, Any], backend: Any, arguments: Mapping[str, A
 def _free_accelerators(node: Mapping[str, Any]) -> Dict[str, int]:
     """Return the whole devices of a node that no job holds, by type; a held device of unknown type may be any of them."""
     free: Dict[str, int] = OrderedDict()
+    if "gpu_used" not in node:
+        return free  # unknown, not free
     for resource in node.get("gpu_configured") or []:
         if resource.get("mig_profile") is None:
             name = resource.get("type") or resource.get("kind", "gpu")
@@ -422,7 +425,7 @@ def find_capacity(state: Mapping[str, Any], backend: Any, arguments: Mapping[str
         if node_tier(node, backend) not in ("free", "partial"):
             continue
         spare = _free_cpus(node)
-        if spare is None:
+        if spare is None or (devices and node.get("gpu_configured") and "gpu_used" not in node):
             unknown += 1
             continue
         free = OrderedDict((name, count) for name, count in _free_accelerators(node).items() if count and model in (None, name))
@@ -439,7 +442,7 @@ def find_capacity(state: Mapping[str, Any], backend: Any, arguments: Mapping[str
     result["waiting_jobs"] = sum(1 for job in state["jobs"] if job["id"] not in placed and queue in (None, job["queue"]))
     result["note"] = "Free now, by allocation only: memory, limits, reservations and the jobs already waiting are not considered, so a new job may still wait."
     if unknown:
-        result["note"] += " Left out: %d nodes whose jobs hold an unknown number of CPUs." % unknown
+        result["note"] += " Left out: %d nodes where it is unknown how many CPUs or accelerators are held." % unknown
     if devices and not any(node.get("gpu_configured") for node in scope):
         result["note"] += " No node here reports accelerators, so whether there are any is unknown."
     return result
@@ -481,7 +484,8 @@ def _node_anomalies(node: Mapping[str, Any], backend: Any, listed: Set[str], loa
     elif "load" in node and node.get("load_time", loads_since) >= loads_since:
         kind = _load_anomaly(node)
         if kind:
-            found.append((kind, jobs, [("load", node["load"]), ("cpus_allocated", len(node.get("core_job_map", {})))]))
+            timed = _utc_text(node["load_time"]) if "load_time" in node else None
+            found.append((kind, jobs, [("load", node["load"]), ("load_reported_at", timed), ("cpus_allocated", len(node.get("core_job_map", {})))]))
     overcommitted, sharing, unlisted = _overcommitted(node), _shared_devices(node), [job for job in jobs if job not in listed]
     if overcommitted:
         found.append(("overcommitted", jobs, [("resources", overcommitted)]))
@@ -689,7 +693,7 @@ OUTPUTS = {
         matched=_COUNT,
         anomalies=_list(
             _object(
-                ("state", "reason", "reason_since", "resources", "load", "cpus_allocated"),
+                ("state", "reason", "reason_since", "resources", "load", "load_reported_at", "cpus_allocated"),
                 kind={"type": "string", "enum": list(ANOMALIES)},
                 node=_STRING,
                 jobs=_NAMES,
@@ -698,6 +702,7 @@ OUTPUTS = {
                 reason_since=_UTC,
                 resources={"type": "object", "additionalProperties": _object(configured=_COUNT, allocated=_COUNT)},
                 load=_LOAD,
+                load_reported_at={"type": ["string", "null"], "description": "null: the scheduler gives no time, so the load may be old."},
                 cpus_allocated=_COUNT,
             )
         ),

@@ -474,3 +474,22 @@ def test_json_output_of_a_newer_qtop_is_read_by_any(tmp_path):
     state = {"qtop_version": "9", "cluster_name": "c1", "jobs": [], "nodes": [], "queues": []}
     (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
     assert tool(mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json"))), "cluster_summary")["nodes"]["total"] == 0
+
+
+def test_one_user_does_not_see_what_administrators_wrote(tmp_path):
+    (tmp_path / "state.json").write_text(json.dumps({"jobs": [], "queues": [], "nodes": [_node("n", [], state="d", reason="bob broke it")]}))
+    hidden = mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json"), user="alice"))
+    assert "bob" not in json.dumps(tool(hidden, "list_nodes")) + json.dumps(tool(hidden, "list_anomalies"))
+
+
+def test_what_is_not_reported_is_unknown(tmp_path):
+    gpus = [{"type": "a100", "count": 2, "mig_profile": None, "parent_gpu_uuid": None, "device_indices": None}]
+    nodes = [_node("silent", [], gpu_configured=gpus), _node("idle", [], gpu_configured=gpus, gpu_used=[]), _node("stray", [], load=5.0)]
+    (tmp_path / "state.json").write_text(json.dumps({"jobs": [], "queues": [], "nodes": nodes}))
+    server = mcp.Server(mcp.StateSource(state_file=str(tmp_path / "state.json")))
+    found = tool(server, "find_capacity", accelerators=1)
+    assert [node["name"] for node in found["nodes"]] == ["idle"] and "Left out: 1 node" in found["note"]
+    assert tool(server, "find_capacity")["matched"] == 3  # CPUs alone
+    strange = tool(server, "list_anomalies")
+    pytest.importorskip("jsonschema").Draft202012Validator(mcp.output_schema("list_anomalies")).validate(strange)
+    assert strange["anomalies"][0]["load_reported_at"] is None
